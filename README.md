@@ -13,14 +13,14 @@ holds:
   larger one has more voxels and not larger ones, and which points can summon, coming down onto it ([below](#the-circle));
 - the **swirl**: a ring of fiery points with tails of sparks, built as a voxel model and turned round a centre a mod moves at each
   step (embers round a pair of hands), or brought down onto a spot ([below](#the-swirl));
-- the **pulse**: the Water Mage's ring of cells running out over the ground with a crest of drops behind it, built as a model
+- the **pulse**: the Chain of the Deep's ring of cells running out over the ground with a crest of drops behind it, built as a model
   for each step of its radius so its cells stay small ([below](#the-pulse));
-- the **chains**: the Water Mage's see-through chains round a snared creature, shooting up out of the ground, snapping tight and
+- the **chains**: the Chain of the Deep's see-through chains round a snared creature, shooting up out of the ground, snapping tight and
   fading with drops, sized by the creature ([below](#the-chains)).
 
 Other mods use the [interfaces](#the-interface) `emtweaks:shockwave`, `emtweaks:particles`, `emtweaks:beam`, `emtweaks:ghost`,
 `emtweaks:circle`, `emtweaks:swirl`, `emtweaks:pulse` and `emtweaks:chains`;
-a player can try them by hand with the [console commands](#console). The example and test mod `shockwave_demo` (`mods-examples/shockwave_demo`) is a warrior's fourth
+a player can try them by hand with the [console commands](#console). The Fire Circle and the Chain of the Deep, two of SkillsUnleashed's abilities, are built from some of them. The example and test mod `shockwave_demo` (in Kyubu's `mods-examples/`) is a warrior's fourth
 ability that plays four shockwaves and a burst, and has [commands](#the-demo-mods-commands) that use the interfaces from Lua.
 
 ## The shockwave
@@ -64,7 +64,7 @@ if (api->get_interface(EM_SHOCKWAVE_INTERFACE, EM_SHOCKWAVE_VERSION, (void**)&sw
 }
 ```
 
-Lua (full trust, because the interface is a table of C functions and needs the FFI; see `mods-examples/shockwave_demo`):
+Lua (full trust, because the interface is a table of C functions and needs the FFI; see Kyubu's `mods-examples/shockwave_demo`):
 
 ```lua
 local ffi = require("ffi")
@@ -102,7 +102,7 @@ through Kyubu's `particle_spawn` (Kyubu's `docs/game-api.md`) and keeps the tabl
 ### The particle interface
 
 `emtweaks:particles` (version 1, `api/emtweaks.h`, `EmParticleApi`). Client side, the main thread; a call returns 1 when the effect
-was queued and 0 when it was refused (the log says why: a field out of its range, no world, or a Kyubu without verified entries).
+was queued and 0 when it was refused (the log says why: a field out of its range, no world, or a Kyubu build without a verified particle entry).
 
 | Member | Does |
 |---|---|
@@ -118,7 +118,7 @@ Presets live for the session; they are not written to disk. A mod that wants its
 The built-in presets are the constants the game's own code writes where it spawns particles (the colour and acceleration there are
 built by helpers, so the built-ins take the hit effect's, white and 0, 0, 10): `vanilla.hit` (a hit with mode 0x1C: scale 0.5,
 8 cubes), and `vanilla.site_60d625`, `vanilla.site_611024`, `vanilla.site_6153ca`, named after the call sites in `cube::World::update`
-until the trace says what they are for. Unlike a shockwave a preset can be played by every mod, and tuned in one place.
+their purpose is not known yet. Unlike a shockwave a preset can be played by every mod, and tuned in one place.
 
 ### A ring of particles
 
@@ -129,27 +129,13 @@ the radius in `|time|` seconds, as the acceleration is `2 * radius / time^2`. Gi
 4 (cuwo's "no gravity") keeps a ring in its plane; types with gravity fall as they go (`accel` is added to every point, so
 `accel=0,0,10` cancels or doubles it).
 
-**Found 2026-10-12 (see the game's combat page, "What a record becomes"): the game uses a record's `accel` as the particle's
-starting velocity and lets every particle live 4 s, so a ring with `time` above 0 flies through its middle and on outward. It
-does not gather. Until EMTweaks steers live particles itself, `skills_unleashed` does it in its `lib/fx` (`sphere`, `rule`, `steer`).**
+**The game does not gather a ring.** It uses a record's `accel` as the particle's starting velocity and lets every particle live 4 s, so a ring with `time` above 0 flies through its middle and on outward. SkillsUnleashed steers live particles itself, in its `lib/fx` (`sphere`, `rule`, `steer`).
 
-The older note: two things are not confirmed yet and decide how it looks: the unit of the game's `accel` (a guess: blocks per second squared) and how
-long the game lets a particle live, which may end the gathering before the centre. Use `emtweaks:particle_ring` to tune
-`time` and `radius` until particles meet in the middle, then write the values here.
+Not confirmed yet: the unit of the game's `accel` (a guess: blocks per second squared).
 
 ### Catalogue
 
-What the five types and the numbers do is found by hand, with the commands below, and written here. The trace says which of the
-game's places each effect comes from. Until it is filled in, treat the table of fields above as the contract and the pictures as
-unknown.
-
-| What | Result |
-|---|---|
-| `type` 0 to 4 with the same count, scale, spreading | not recorded yet (`emtweaks:particle_types`) |
-| `accel` | not recorded yet |
-| `scale` unit | not recorded yet |
-| `spreading` unit | not recorded yet |
-| which game event pushes which record | not recorded yet (`emtweaks:trace`) |
+What each type and number looks like is not written down yet. Until it is, treat the table of fields above as the contract. The console commands below show them: `emtweaks:particle_types` lays the five types side by side, and `emtweaks:trace` counts the effects the game starts itself, by the call site that started them.
 
 ## The beam
 
@@ -256,7 +242,7 @@ It can move by itself: the flames rise out of the ground over `rise_ticks` (the 
 degrees a second about its own up and its flames swell and sink by `pulse`, and it fades in, lives and fades out. A mod that
 gives it a life only spawns it.
 
-It can be **summoned**, as the Fire Mage's Animator preview showed it: with `summon_ticks` above 0, nothing of it shows at first;
+It can be **summoned**: with `summon_ticks` above 0, nothing of it shows at first;
 `summon_points` white-hot points, each with a long trail of sparks, grow in `summon_height` blocks above it on its ring and come down
 onto it over `summon_ticks`, turning at 300 degrees a second at the top and 700 at the landing; on the ground they spin at ten times
 the first speed while its flames rise, and shrink away as it forms. The points are a [swirl](#the-swirl) of sparks of the circle's
@@ -291,7 +277,7 @@ so its whole life is `summon_ticks` longer, and an `end` before the landing ends
 
 At most 16 circles are alive at once, apart from the ghosts' 16. A circle of radius 4 at 16 voxels a block, with a line of 3,
 flames of 4 and a pentagram, has about 10,000 outer faces (17,000 at radius 7); a model of more than 65,536 is refused. At 16
-voxels a block the largest radius is about 7.8 blocks (the face limit); a larger circle needs larger voxels. The Fire Mage's, at voxels of 0.1 block: 5 blocks has about 8,500 faces and 10 blocks about 17,400 (the width is at most 1024 voxels, raised from 256 on 2026-10-18).
+voxels a block the largest radius is about 7.8 blocks (the face limit); a larger circle needs larger voxels. The Fire Circle's, at voxels of 0.1 block: 5 blocks has about 8,500 faces and 10 blocks about 17,400.
 
 `emtweaks:circle` (version 1, `api/emtweaks.h`, `EmCircleDef` and `EmCircleApi`). Client side, the main thread.
 
@@ -322,12 +308,10 @@ local id = ci.spawn(d)
 ## The swirl
 
 A ring of fiery points round an axis through a centre, each with a tail of sparks behind it, built as one voxel model at the spawn
-and turned round the axis, drawn see-through like a [ghost](#the-ghost). Its two looks are the stand-ins of the Fire Mage's Animator
-preview, made the same way:
+and turned round the axis, drawn see-through like a [ghost](#the-ghost). Its two looks:
 
 - `EM_SWIRL_EMBERS`: points of 2 by 2 by 2 voxels, by turns yellow, orange, amber and red, riding a wave two voxels up and down round
-  the ring, each with three sparks behind it (14, 24 and 33 degrees back: orange, red, dark red). Embers round raised hands; the
-  preview has a second ring over the first, half its size, upside down and faster (the console's `emtweaks:swirl` makes both).
+  the ring, each with three sparks behind it (14, 24 and 33 degrees back: orange, red, dark red). Embers round raised hands; the Fire Circle has a second ring over the first, half its size, upside down and faster (the console's `emtweaks:swirl` makes both).
 - `EM_SWIRL_SPARKS`: points of 3 by 3 by 3 voxels, white at the core, yellow on the faces and amber on the edges, each with a trail
   one voxel a step along the ring over `tail_degrees`, thicker near the point, going from yellow to dark red and breaking up towards
   its end (where, by `seed`). The points that come down onto a magic circle.
@@ -335,7 +319,7 @@ preview, made the same way:
 The model is built for the radius asked with the voxel size kept, so a larger ring has more voxels and a longer trail, not larger
 voxels. The tails lie behind the points as the ring turns. Over `travel_ticks` its height along the axis and its spin go from their
 start values to their end values, which then hold. With `grow` its fades grow it in from nothing and shrink it out (at full
-opacity), as the preview's do; `scale` above 1 is a flare. With `tilt_degrees` each tail climbs along the axis as it goes back
+opacity); `scale` above 1 is a flare. With `tilt_degrees` each tail climbs along the axis as it goes back
 from its point, so the points lean down as they turn, diving towards the ground (negative: the tails drop instead). A mod moves it
 with `set` at each step, to the hands.
 
@@ -346,14 +330,14 @@ with `set` at each step, to the hands.
 | `style` | | `EM_SWIRL_EMBERS` (0) or `EM_SWIRL_SPARKS` (1) |
 | `points` | | 1 to 16, evenly round the ring; 0 means 8 embers or 2 sparks |
 | `radius` | blocks | from the axis to the points, above 0, at most 64 |
-| `voxel_size` | blocks | above 0, at most 1; 0 means 0.086, the player model's own voxels (the preview's). The model is at most 256 voxels across (`2 * (radius / voxel_size + 3) + 1`) |
+| `voxel_size` | blocks | above 0, at most 1; 0 means 0.086, the player model's own voxels. The model is at most 256 voxels across (`2 * (radius / voxel_size + 3) + 1`) |
 | `height`, `height_end` | blocks | along the axis from `pos`, -256 to 256 |
 | `spin`, `spin_end` | degrees a second | -3600 to 3600, counter-clockwise seen from the axis's tip when positive; the spin goes straight from one to the other |
 | `travel_ticks`, `ease` | ticks | the travel (0: the start values hold); how the height goes: `EM_SWIRL_EASE_SMOOTH`, `_LINEAR`, `_IN` (slow first), `_OUT` (fast first) |
-| `ramp` | 6 RGB, 0 to 1 | the colours, hot to cold: the core, yellow, amber, orange, red, dark red; all zero means the preview's fire |
+| `ramp` | 6 RGB, 0 to 1 | the colours, hot to cold: the core, yellow, amber, orange, red, dark red; all zero means the built-in fire |
 | `tail_degrees` | degrees | how far round the ring a tail reaches, 0 to 180; 0 means 33 (embers) or 75 (sparks) |
-| `tilt_degrees` | degrees | -80 to 80: the tails' slope along the axis, up behind the points when positive; 0 lies flat (the preview). The model grows as many layers above and below as the tails climb, at most 256 voxels high |
-| `seed` | | where a sparks trail breaks up; 0 is the preview's |
+| `tilt_degrees` | degrees | -80 to 80: the tails' slope along the axis, up behind the points when positive; 0 lies flat. The model grows as many layers above and below as the tails climb, at most 256 voxels high |
+| `seed` | | where a sparks trail breaks up; 0 gives the built-in pattern |
 | `additive` | 0 or 1 | 1 adds its light to what is behind it, as a beam's can |
 | `grow` | 0 or 1 | 1: the fades grow it in (fast, then slowing) and shrink it out (smoothly); 0: they fade its opacity |
 | `alpha`, `scale` | 0 to 1; 0 to 8 | the opacity at full and the size (0 means 1 for both); `set` changes them |
@@ -384,9 +368,9 @@ local id = sw.spawn(d)
 
 ## The pulse
 
-The Water Mage's pulse, as its Animator preview drew it: a thin ring of cells running out over the ground from a centre, with a
+The Chain of the Deep's pulse: a thin ring of cells running out over the ground from a centre, with a
 crest of blue drops riding just behind it. At the spawn one voxel model is built for each step of the radius, each step at most
-1.184 times the last (20 steps from 2.5 to 62 voxels for the preview's 5.33 blocks), the voxel size kept; at any moment the step
+1.184 times the last (20 steps from 2.5 to 62 voxels for the Chain of the Deep's 5.33 blocks), the voxel size kept; at any moment the step
 under the radius is drawn stretched in its plane up to it, so the cells stay small as the ring grows. A step's model is the ring's
 band (2.4 voxels wide: white and foam on its outer edge, cyan on its line, azure inside, a white sparkle here and there) and, `lag`
 behind it, drops in a band 4 voxels wide whose crest rises over the first steps and falls again, thinning. The opacity is whole to
@@ -400,16 +384,16 @@ ask `radius(id)`.
 |---|---|---|
 | `pos` | world units | the centre, on the ground |
 | `axis` | | the ring's normal, any length; all zero means up |
-| `radius` | blocks | where the ring runs out to, above `radius_start`; the model is at most 1024 voxels across (`2 * ceil(radius / voxel_size + 2.5) + 1`; raised from 256 on 2026-10-19) |
+| `radius` | blocks | where the ring runs out to, above `radius_start`; the model is at most 1024 voxels across (`2 * ceil(radius / voxel_size + 2.5) + 1`) |
 | `radius_start` | blocks | at the spawn; 0 means 2.5 voxels |
-| `voxel_size` | blocks | above 0, at most 1; 0 means 0.086, the player model's own (the preview's) |
-| `travel_ticks` | ticks | to reach `radius`, up to 3000; 0 means at the preview's speed, 9.63 blocks a second (27 ticks for the preview's pulse) |
+| `voxel_size` | blocks | above 0, at most 1; 0 means 0.086, the player model's own |
+| `travel_ticks` | ticks | to reach `radius`, up to 3000; 0 means 9.63 blocks a second (27 ticks for the Chain of the Deep's pulse) |
 | `lag` | blocks | how far the crest of drops rides behind the ring; 0 means 5 voxels; below 0: no drops |
-| `ramp` | 6 RGB, 0 to 1 | white, foam, cyan, azure, blue, deep; all zero means the preview's water |
+| `ramp` | 6 RGB, 0 to 1 | white, foam, cyan, azure, blue, deep; all zero means the built-in water |
 | `alpha`, `additive` | | the opacity at full (0 means 1); 1 adds its light |
-| `seed` | | where the cells sparkle and the drops fall; 0 is the preview's sparkle (its drops were random: here they come from the seed) |
+| `seed` | | where the cells sparkle and the drops fall; 0 gives the built-in sparkle; the drops come from the seed |
 
-At most 16 pulses are alive at once. The preview's pulse builds 20 models at the spawn.
+At most 16 pulses are alive at once. The Chain of the Deep's pulse builds 20 models at the spawn.
 
 `emtweaks:pulse` (version 1, `api/emtweaks.h`, `EmPulseDef` and `EmPulseApi`). Client side, the main thread.
 
@@ -421,7 +405,7 @@ At most 16 pulses are alive at once. The preview's pulse builds 20 models at the
 
 ## The chains
 
-The Water Mage's chains round a snared creature, as its Animator preview drew them: blue see-through chains at random places round
+The Chain of the Deep's chains round a snared creature: blue see-through chains at random places round
 it, each from an anchor on the ground up to a point near its middle, leaning in to it. Their links are ovals of wire lying by turns
 in two planes along the chain (the face-on ones lighter, a glint on some), the foot on the ground darker. They shoot up out of the
 ground, stretching up to `1 + overshoot` of their length over `snap_ticks` (fast, then slowing), ease back to their length over
@@ -431,7 +415,7 @@ each, after their own delay, under a gravity of 0.0005 voxels a ms squared), spl
 gone. The whole set and its eight fade steps are built as voxel models at the spawn and drawn like a [ghost](#the-ghost). The snare
 itself (the freeze, the white tint) is the calling mod's.
 
-The shape follows the creature, in voxels of `voxel_size` (fitted to the preview's slime, radius 6 and height 8, and ogre, 9 and 34):
+The shape follows the creature, in voxels of `voxel_size` (fitted to a slime, radius 6 and height 8, and an ogre, 9 and 34):
 
 | Part | Rule |
 |---|---|
@@ -443,15 +427,15 @@ The shape follows the creature, in voxels of `voxel_size` (fitted to the preview
 | Parameter | Unit | Meaning |
 |---|---|---|
 | `pos` | world units | the creature's feet (the ground under its middle); `set` moves it |
-| `target_radius`, `target_height` | blocks | half the creature's width (0 to 8) and its height (0 to 16); 0 means the preview's slime, 0.52 and 0.69 |
+| `target_radius`, `target_height` | blocks | half the creature's width (0 to 8) and its height (0 to 16); 0 means a slime, 0.52 and 0.69 |
 | `count` | | 1 to 12; 0 means by size |
 | `voxel_size` | blocks | above 0, at most 1; 0 means 0.086. The set is at most 256 voxels across |
 | `yaw` | degrees | turns the set about the vertical |
 | `seed` | | where the chains stand and the drops fall: the same on every client for the same seed (a creature's id) |
-| `ramp` | 6 RGB, 0 to 1 | glint, light links, links, the foot, drop, drop's tail; all zero means the preview's blues |
+| `ramp` | 6 RGB, 0 to 1 | glint, light links, links, the foot, drop, drop's tail; all zero means the built-in blues |
 | `alpha`, `additive` | | the opacity at full, 0 means 0.75 (see-through); 1 adds its light |
 | `snap_ticks`, `settle_ticks`, `overshoot` | ticks; 0 to 1 | 0 means 10 (0.2 s), 18 and 0.12; an overshoot below 0 is none |
-| `life_ticks`, `fade_ticks` | ticks | to the fade's start (0: until `end`), and the fade (0 means 24, the preview's 8 steps of 60 ms) |
+| `life_ticks`, `fade_ticks` | ticks | to the fade's start (0: until `end`), and the fade (0 means 24: 8 steps of 60 ms) |
 
 At most 32 sets are alive at once.
 
@@ -517,15 +501,15 @@ With a world loaded, in the console (the key left of 1, dev-tools.md (Kyubu's `d
 | `emtweaks:circle radius=5 flames=6 star=6/2 inner=2 color=0.1,0.3,0.9 tip=0.7,0.9,1 starcolor=0.6,0.8,1 spin=10 life=20` | everything by hand: `pos=x,y,z` (blocks) or `forward=`, `up=`; `width=`, `voxel=`, `seed=`, `alpha=`, `pulse=`, `hz=`, `yaw=`, `pitch=`, `roll=`; times in seconds: `rise=`, `delay=`, `grow=`, `fade_in=`, `life=`, `fade=`; `star=none` |
 | `emtweaks:circle summon=0` | the summon: two points come down over 1.5 s by default (`summon=0` for none); `points=`, `height=`, `sradius=`, `sspin=`, `svoxel=`, `stilt=` (degrees: the points lean down onto the circle), `scolor=r,g,b` |
 | `emtweaks:circle clear` | ends every circle |
-| `emtweaks:swirl` | the Fire Mage's embers as the preview has them, 2.5 blocks over the player's feet and 0.55 ahead, following the player: 8 embers on a ring of 0.69 blocks turning clockwise at 750 degrees a second, and 0.43 blocks over it a ring 0.55 its size, upside down, at 1200; they grow in over 0.45 s, for 10 s |
-| `emtweaks:swirl descent` | the preview's two points with their trails coming down onto a spot 4 blocks ahead in 1.5 s (2.6 blocks up, on a ring of 1.4) |
+| `emtweaks:swirl` | the Fire Circle's embers, 2.5 blocks over the player's feet and 0.55 ahead, following the player: 8 embers on a ring of 0.69 blocks turning clockwise at 750 degrees a second, and 0.43 blocks over it a ring 0.55 its size, upside down, at 1200; they grow in over 0.45 s, for 10 s |
+| `emtweaks:swirl descent` | the two summon points with their trails coming down onto a spot 4 blocks ahead in 1.5 s (2.6 blocks up, on a ring of 1.4) |
 | `emtweaks:swirl descent tilt=25` | the same, the points leaning down towards the ground, their trails climbing behind them (any word takes `tilt=`) |
 | `emtweaks:swirl style=sparks points=4 radius=2 spin=200 tail=120 inner=0 follow=0` | everything by hand: `pos=x,y,z` or `forward=`, `up=`, `follow=0\|1`, `inner=0\|1` (the second ring); `voxel=`, `height=`, `height_end=`, `spin_end=`, `travel=s`, `ease=smooth\|linear\|in\|out`, `seed=`, `add=0\|1`, `grow=0\|1`, `alpha=`, `scale=`, `fade_in=`, `life=`, `fade=` |
 | `emtweaks:swirl clear` | ends every swirl |
-| `emtweaks:pulse` | the Water Mage's pulse from the player's feet out to 5.33 blocks in 0.54 s, and the preview's slime and ogre spots ahead of the player chained as the ring reaches them (held 2 s, then their fade) |
+| `emtweaks:pulse` | the Chain of the Deep's pulse from the player's feet out to 5.33 blocks in 0.54 s, and a slime and an ogre spot ahead of the player chained as the ring reaches them (held 2 s, then their fade) |
 | `emtweaks:pulse radius=8 time=1 lag=0.6 chains=0` | everything by hand: `pos=x,y,z` (blocks; no chains then unless `chains=1`), `up=`, `start=`, `voxel=`, `alpha=`, `add=0\|1`, `seed=`; `lag=-1` for no drops |
 | `emtweaks:pulse clear` | ends every pulse |
-| `emtweaks:chains` | chains round a spot 3 blocks ahead of the player for a creature of the preview's ogre (radius 0.77, height 2.9), held 2 s |
+| `emtweaks:chains` | chains round a spot 3 blocks ahead of the player for an ogre (radius 0.77, height 2.9), held 2 s |
 | `emtweaks:chains radius=0.52 height=0.69 count=5 seed=3 life=4 fade=1` | by hand: `pos=x,y,z` or `forward=`, `up=`; `voxel=`, `yaw=`, `alpha=`, `add=0\|1`, `snap=s`, `settle=s`, `over=` |
 | `emtweaks:chains end` | the console's chains fade out now |
 | `emtweaks:chains clear` | ends every set of chains |
@@ -553,7 +537,7 @@ With a world loaded, in the console (the key left of 1, dev-tools.md (Kyubu's `d
   drawn, and a ghost does not hide a beam behind it.
 - It is a drawing on the client that makes it. Another player does not see your shockwave, and a client joined to a server draws
   the ones its own mods make. For one both see, the mods send a message on a channel and each side calls `spawn`.
-- It needs the build the mapping knows (`cube-0x51D2CE9C`). Without the camera hook the mod logs a warning and draws nothing.
+- It needs the 2013-07-20 build (`cube-0x51EA955E`). Without the camera hook the mod logs a warning and draws nothing.
 - Shockwaves are drawn in the world only. In a menu or a loading screen the list may be non-empty and nothing is drawn. Ghosts
   have no life of their own: a mod that leaves the world cancels its own (and its circles and swirls of no life).
 
@@ -589,7 +573,7 @@ cmake -S <kyubu checkout> -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKYUBU_M
 cmake --build build --target emtweaks
 ```
 
-The staged mod is in `build/gameplay-mods/emtweaks/`, ready to copy into the game's `mods/`.
+The built mod is in `build/gameplay-mods/emtweaks/`, ready to copy into the game's `mods/`.
 
 With `-DKYUBU_BUILD_TESTS=ON` the target `emtweaks_tests` builds its unit tests (`ctest --test-dir build -R emtweaks`).
 
