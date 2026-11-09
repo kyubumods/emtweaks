@@ -1,0 +1,25 @@
+[options.debug]
+type = "bool"
+default = false
+description = "Shows extra marks on screen and writes notes to the log. Only useful when something looks wrong."
+
+[options.lift_blocks]
+type = "float"
+default = 0.03
+min = 0.0
+max = 1.0
+description = "Raises the ring a little off the ground so it does not flicker. A bigger number lifts it higher."
+
+[options.depth_bias]
+type = "float"
+default = -0.00005
+min = -0.01
+max = 0.01
+description = "Another way to stop the ring flickering on surfaces. A negative number draws it closer to you."
+
+[options.pixel_size]
+type = "float"
+default = 0.25
+min = 0.0
+max = 4.0
+description = "How big the little squares of the ring are. Smaller is finer, and 0 gives a smooth ring."
