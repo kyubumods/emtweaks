@@ -1,11 +1,10 @@
-// The chains effect without the game: the Water Mage's chains round a snared creature, as its Animator preview drew them (a port of
-// compose_water_mage_preview.py's chain models). Each chain runs from an anchor on the ground, 1.6 creature radii out at a random
+// The chains effect without the game: see-through chains round a snared creature. Each chain runs from an anchor on the ground,
+// 1.6 creature radii out at a random
 // angle, up to a point near the creature's middle; its links are ovals of wire lying by turns in two planes along it, the foot
 // darker, a glint on the face-on links. The set is one voxel model built at the spawn, and eight more for the fade: voxels drop out
 // more at each step and drops fall off the chains (gravity 0.0005 voxels a ms squared), drawn at an opacity that falls by step.
 // Drawn like a ghost, stretched up from the ground by the rise: up to 1 + overshoot over snap_ticks (fast, then slowing), back to 1
-// over settle_ticks (smooth). Nothing here touches Direct3D or the game, so tests/ builds it on its own
-// (mods-gameplay/tests/emtweaks/test_chains.cpp).
+// over settle_ticks (smooth). Nothing here touches Direct3D or the game, so the unit tests build it on its own (test_chains.cpp).
 //
 // Model frame: x east, y north, z up; the middle of the box in x and y is the creature's middle, its bottom the ground.
 #pragma once
@@ -37,15 +36,15 @@ constexpr float kMaxVoxel = 1.0f, kMaxRadius = 11.0f, kMaxHeight = 16.0f;
 constexpr uint32_t kMaxCount = 12, kMaxTicks = 360000;
 constexpr uint32_t kDefaultSnap = 10, kDefaultSettle = 18, kDefaultFade = 24;
 constexpr float kDefaultOvershoot = 0.12f, kDefaultAlpha = 0.75f;
-constexpr double kDefaultRadiusVoxels = 6.0, kDefaultHeightVoxels = 8.0;   // the preview's slime
+constexpr double kDefaultRadiusVoxels = 6.0, kDefaultHeightVoxels = 8.0;   // a slime
 constexpr double kGravity = 0.0005;              // voxels a ms squared
 
-// The preview's chains: glint, light links, links, the foot; the drops: cyan, foam.
+// The default blues. The chains: glint, light links, links, the foot; the drops: cyan, foam.
 constexpr float kBlues[6][3] = {{232 / 255.0f, 248 / 255.0f, 1.0f}, {172 / 255.0f, 224 / 255.0f, 1.0f}, {108 / 255.0f, 180 / 255.0f, 1.0f},
                                 {58 / 255.0f, 118 / 255.0f, 218 / 255.0f}, {96 / 255.0f, 204 / 255.0f, 248 / 255.0f}, {186 / 255.0f, 236 / 255.0f, 1.0f}};
 enum { kGlint = 0, kLight, kLink, kFoot, kDrop, kDropTail };
 
-// The shape of a set, voxels, from the creature's size (fitted to the preview's slime and ogre).
+// The shape of a set, voxels, from the creature's size (fitted to a slime, radius 6 and height 8, and an ogre, 9 and 34).
 struct Shape {
     int count = 4;
     double reach = 9.6, reach_jitter = 0.96;    // the anchors' distance from the middle
@@ -210,7 +209,7 @@ inline void cross(const double a[3], const double b[3], double o[3]) {
 }
 }  // namespace detail
 
-// The links' voxels (signed, round the middle; z 0 and up), the first colour that reaches a voxel kept, as the preview's setdefault.
+// The links' voxels (signed, round the middle; z 0 and up). A voxel keeps the first colour that reaches it.
 inline std::vector<Voxel> link_voxels(const Params& p, const std::vector<Chain>& chains) {
     const Shape s = shape_of(p.rv, p.hv, p.count);
     std::vector<Voxel> out;
@@ -296,7 +295,7 @@ inline std::vector<Voxel> drop_voxels(const Params& p, const std::vector<Chain>&
 // Whether a link voxel is gone at fade level `level`: more drop out at each level, the same ones staying gone.
 inline bool dropped(const Voxel& v, int level) { return level > 0 && hash4(v.x, v.y, v.z, 77) < 0.6 * double(level) / kLevels; }
 
-// The opacity of the links and of the drops at a fade level (the preview's blend toward the background, as an opacity).
+// The opacity of the links and of the drops at a fade level.
 inline float link_alpha(int level) { return level ? float(1.0 - 0.92 * std::pow(double(level) / kLevels, 0.85)) : 1.0f; }
 inline float drop_alpha(int level) { return float(1.0 - 0.4 * double(level) / kLevels); }
 

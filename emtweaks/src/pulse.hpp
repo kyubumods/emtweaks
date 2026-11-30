@@ -1,10 +1,9 @@
-// The pulse effect without the game: the Water Mage's ring of cells running out over the ground with a crest of drops riding just
-// behind it, as its Animator preview drew it (a port of compose_water_mage_preview.py's ring models). One voxel model is built at
+// The pulse effect without the game: a ring of cells running out over the ground with a crest of drops riding just behind it.
+// One voxel model is built at
 // the spawn for each step of the radius, each step q times the last (q about 1.18), the voxel size kept; at any moment the step
 // below the radius is drawn stretched in its plane up to it, so the cells stay small as the ring grows. The fade is per step: whole
 // to 47 % of the steps, then down to 0.28 at the last; the drops' crest rises and falls over the steps and thins. Nothing here
-// touches Direct3D or the game, so tests/ builds it on its own (mods-gameplay/tests/emtweaks/test_pulse.cpp); it is drawn as a
-// ghost is (ghost.hpp).
+// touches Direct3D or the game, so the unit tests build it on its own (test_pulse.cpp); it is drawn as a ghost is (ghost.hpp).
 //
 // Model frame: x and y in the ring's plane, z along its normal; the ring's cells are the bottom layer, the drops above them.
 #pragma once
@@ -28,17 +27,17 @@ constexpr double kUnitsPerBlock = 65536.0;
 constexpr double kTickMs = 20.0;
 constexpr double kPi = 3.14159265358979323846;
 constexpr uint32_t kMaxPulses = 16;
-constexpr int kMaxAcross = 1024;                 // voxels (the Water Mage's ring at 11 blocks is 263 across)
+constexpr int kMaxAcross = 1024;                 // voxels (a ring of 11 blocks at the default voxel is 263 across)
 constexpr float kDefaultVoxel = 0.086f;
 constexpr float kMaxVoxel = 1.0f;
-constexpr double kStartVoxels = 2.5;           // the preview's first ring, voxels
+constexpr double kStartVoxels = 2.5;           // the first ring's radius, voxels
 constexpr double kLagVoxels = 5.0;             // how far the drops' crest rides behind the ring, voxels
-constexpr double kSpeedBlocksPerTick = 0.112 * kTickMs * 0.086;   // the preview's 0.112 voxels a ms
-constexpr double kStepRatio = 1.18413;         // the preview's (62 / 2.5) ^ (1 / 19): at most this between steps
+constexpr double kSpeedBlocksPerTick = 0.112 * kTickMs * 0.086;   // 0.112 voxels a ms at the default voxel
+constexpr double kStepRatio = 1.18413;         // (62 / 2.5) ^ (1 / 19), 20 steps from 2.5 to 62 voxels: at most this between steps
 constexpr double kBand = 1.2;                  // voxels each side of the ring's line
 constexpr uint32_t kMaxTravel = 3000;
 
-// The preview's water: white, foam, cyan, azure, blue, deep.
+// The default water: white, foam, cyan, azure, blue, deep.
 constexpr float kWater[6][3] = {{236 / 255.0f, 250 / 255.0f, 1.0f}, {186 / 255.0f, 236 / 255.0f, 1.0f}, {96 / 255.0f, 204 / 255.0f, 248 / 255.0f},
                                 {58 / 255.0f, 148 / 255.0f, 238 / 255.0f}, {30 / 255.0f, 96 / 255.0f, 210 / 255.0f}, {16 / 255.0f, 52 / 255.0f, 130 / 255.0f}};
 enum { kWhite = 0, kFoam, kCyan, kAzure, kBlue, kDeep };
@@ -65,7 +64,7 @@ struct Step {
 };
 
 // The slow part of a spawn, made away from the game's thread: all
-// the steps' models and faces, 24 ms at 11 blocks, which stalled the frame of the cast. EMTweaks runs `run` on a worker thread;
+// the steps' models and faces, 24 ms at 11 blocks, too slow for the frame of the cast. EMTweaks runs `run` on a worker thread;
 // Manager::advance takes the steps once `done` is set, and until then the pulse has no faces to draw (its clock runs, so the ring is
 // where the mod's hitbox is when it appears, a few frames late at most). Same as circle::Build.
 struct Build {
@@ -88,8 +87,7 @@ struct Pulse {
 
 inline float clamp01(float v) { return std::min(std::max(v, 0.0f), 1.0f); }
 
-// The preview's hash h(x, y, z, k): a fixed pseudo-random number 0..1. Python's integers do not wrap, but only the low 32 bits of
-// each product reach the result, so 32-bit arithmetic gives the same numbers (negative coordinates included).
+// A fixed pseudo-random number 0..1 for (x, y, z, k), negative coordinates included: the same on every client.
 inline double hash4(int x, int y, int z, uint32_t k) {
     uint32_t n = (uint32_t(x) * 73856093u) ^ (uint32_t(y) * 19349663u) ^ (uint32_t(z) * 83492791u) ^ (k * 2654435761u);
     n = (n ^ (n >> 13)) * 1274126177u;
@@ -103,7 +101,7 @@ inline int step_count(double r0, double r1) {
 inline double step_radius(double r0, double r1, int n, int k) { return r0 * std::pow(r1 / r0, double(k) / double(n - 1)); }
 inline int across_of(double r) { return 2 * int(std::ceil(r + 2.5)) + 1; }
 
-// The opacity of step k of n: whole to 47 % of the steps, then down to 0.28 (the preview's 1 to step 9 of 19, then 0.72 less by 19).
+// The opacity of step k of n: whole to 47 % of the steps (step 9 of 19), then down to 0.28 at the last.
 inline float step_alpha(int k, int n) {
     const double u = double(k) / double(n - 1), from = 9.0 / 19.0;
     return u <= from ? 1.0f : float(1.0 - 0.72 * (u - from) / (1.0 - from));
@@ -215,8 +213,8 @@ inline void build_step(const Params& p, int k, int n, ghost::Model* out) {
     m.size[2] = layers;
     m.rgb.assign(size_t(size) * size * layers * 3, 0);
     // Only the cells within kBand of the ring's line are tested: for each row, the columns whose distance from the middle can be
-    // between r - kBand and r + kBand (a cell more of margin each side), not all size * size of them (the hypot of each was most of
-    // the build). The cells tested are judged exactly as before.
+    // between r - kBand and r + kBand (a cell more of margin each side), not all size * size of them (the distance of each would be
+    // most of the build).
     for (int y = 0; y < size; ++y) {
         const double dy = double(y - c);
         const double outer = r + kBand + 1.0, inner = r - kBand - 1.0;
@@ -256,7 +254,7 @@ inline bool make_steps(const Params& p, std::vector<Step>* out, std::string* why
         steps[size_t(k)].radius = step_radius(p.r0, p.r1, n, k);
         steps[size_t(k)].alpha = step_alpha(k, n);
         steps[size_t(k)].layers = m.size[2];
-        // A flat band with a sprinkle of drops: no closed hollow to fill, so the outside-fill is skipped (it was most of the time).
+        // A flat band with a sprinkle of drops: no closed hollow to fill, so the outside-fill is skipped (it would be most of the time).
         if (!ghost::build_mesh(m, &steps[size_t(k)].mesh, why, open)) return false;
     }
     *out = std::move(steps);

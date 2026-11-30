@@ -1,5 +1,5 @@
-// Test of emtweaks' beam (src/beam.hpp; change add-skills-unleashed, task 8.15): checking a definition, the fade, moving it, and
-// its cells. No game needed. The doctest main is in test_shockwave.cpp; build the files into one executable (RECIPES.md).
+// Test of emtweaks' beam (src/beam.hpp): checking a definition, the fade, moving it, and its cells. No game needed. The doctest
+// main is in test_shockwave.cpp; the test files build into one executable.
 #include "doctest.h"
 
 #include <algorithm>

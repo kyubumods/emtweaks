@@ -15,20 +15,20 @@
 //  * the swirl: a ring of fiery points with tails of sparks, built as one voxel model and turned round a centre a mod moves, or
 //    brought down onto a spot (`emtweaks:swirl`, src/swirl.hpp); the circle's summon is one.
 //
-// How it is drawn (design D3, D4 of add-particle-effects):
-//  * The game draws the world with its own shaders and then, in cube::GameController::render, clears the depth buffer
-//    (IDirect3DDevice9::Clear with D3DCLEAR_ZBUFFER only) and draws the interface. Rings are drawn just before that
-//    clear, so they are depth-tested against the world and the interface is drawn over them.
-//  * The camera is read from the arguments of cube::CubeShader::setMatrices (world, view, projection), which every
-//    world draw goes through: the pair seen most often in a frame is the main camera.
+// How it is drawn:
+//  * The effects are drawn from Kyubu's render_draw_register_at at KY_DRAW_AFTER_WORLD: all of the world is drawn and the game
+//    has not yet cleared the depth for the interface, so they are depth-tested against the world and the interface is drawn
+//    over them. The camera and the draw space are the callback's frame.
 //  * The ring is drawn with the fixed-function pipeline, so the mod needs no shader of its own. Every device state it
 //    changes is put back.
+//  * The metal marks are drawn with the game's terrain shader, right after the game's own draw of each marked slice.
 //
 // Builds with MinGW (i686) and MSVC (Win32).
 #include <windows.h>
 
 #include <d3d9.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -36,6 +36,7 @@
 #include <mutex>
 #include <thread>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <cubeworld/cubeworld.h>
@@ -44,10 +45,12 @@
 #include "circle.hpp"
 #include "ghost.hpp"
 #include "kyubu.hpp"
+#include "metal.hpp"
 #include "particles.hpp"
 #include "shockwave.hpp"
 #include "swirl.hpp"
 #include "pulse.hpp"
+#include "flakes.hpp"
 #include "chains.hpp"
 
 namespace {
@@ -62,80 +65,66 @@ ghost::Manager g_ghosts;
 circle::Manager g_circles;
 swirl::Manager g_swirls;
 pulse::Manager g_pulses;
+flakes::Manager g_flakes;
 chains::Manager g_chains;
-bool g_logged_pulses_full = false, g_logged_chains_full = false;
+bool g_logged_pulses_full = false, g_logged_chains_full = false, g_logged_flakes_full = false;
 bool g_logged_full = false, g_logged_beams_full = false, g_logged_ghosts_full = false, g_logged_circles_full = false,
      g_logged_swirls_full = false;
 
 // ---- the camera ---------------------------------------------------------------------------------------------------------
-// cube::CubeShader::setMatrices(this, world, view, projection) (thiscall, ret 0xC) sets the world vertex shader's matrices.
+struct Camera {
+    float view[16], proj[16];
+};
+Camera g_camera{};               // the camera of the latest frame drawn
+bool g_camera_valid = false;
+uint32_t g_camera_frames = 0;
+bool g_debug = false;            // config `debug`: log what the drawing sees, and mark where the first ring should be on the screen
+
+// cube::CubeShader::setMatrices(this, world, view, projection) (thiscall, ret 0xC) sets the world vertex shader's matrices. Only
+// metal needs it: the world matrix says which chunk slice the next draw is.
 using SetMatricesFn = void(__fastcall*)(void* self, void* edx, const float* world, const float* view, const float* proj);
 SetMatricesFn g_set_matrices_next = nullptr;
 
-struct Pair {
-    float view[16], proj[16];
-    uint32_t count;
-};
-constexpr unsigned kMaxPairs = 8;
-Pair g_pairs[kMaxPairs];         // the (view, projection) pairs the world draws of this frame used, and how often
-unsigned g_npairs = 0;
-Pair g_camera{};                 // the main pair of the latest frame that had one
-bool g_camera_valid = false;
-uint32_t g_set_matrices_calls = 0, g_camera_frames = 0;
-bool g_debug = false;            // config `debug`: log what the drawing sees, and mark where the first ring should be on the screen
-bool g_drawn_this_frame = false; // reset at frame.begin
+// ---- metal: the state the draw hooks share ----------------------------------------------------------------------------------
+std::mutex g_metal_mu;                  // the sets and the cache; the interface may be called from a mod's VM
+metal::Manager g_metal;
+std::atomic<bool> g_metal_live{false};  // a set is alive
+bool g_metal_enabled = true;            // config `metal`
+KyubuId g_metal_draw_hook = 0;          // the device's DrawIndexedPrimitive, hooked once a set exists
+uintptr_t g_metal_controller = 0;       // cube::GameController, read at frame.begin
+bool g_metal_map = false;               // the map screen is open
+bool g_metal_armed = false;             // the next indexed draw is a slice whose column holds marks
+metal::Slice g_metal_slice;
+
+// A world matrix that places a chunk slice whose column holds marks arms the next draw. The game draws in a space that follows
+// the camera's focus: cube::GameController.render_origin is added to a position's x and y (world units; z is not moved).
+void metal_arm(const float* world) {
+    g_metal_armed = false;
+    if (!world || !g_metal_controller || g_metal_map || !g_metal_live.load(std::memory_order_relaxed)) return;
+    const int64_t* origin = reinterpret_cast<const int64_t*>(g_metal_controller + offsetof(cube_GameController, render_origin));
+    metal::Slice slice;
+    if (!metal::read_chunk_matrix(world, origin[0], origin[1], &slice)) return;
+    std::lock_guard<std::mutex> lock(g_metal_mu);
+    if (!g_metal.has_column(slice.cx, slice.cy)) return;
+    g_metal_slice = slice;
+    g_metal_armed = true;
+}
 
 void __fastcall set_matrices_hook(void* self, void* edx, const float* world, const float* view, const float* proj) {
-    if (view && proj) {
-        unsigned i = 0;
-        for (; i < g_npairs; ++i)
-            if (!std::memcmp(g_pairs[i].view, view, sizeof g_pairs[i].view) && !std::memcmp(g_pairs[i].proj, proj, sizeof g_pairs[i].proj)) break;
-        if (i == g_npairs && g_npairs < kMaxPairs) {
-            std::memcpy(g_pairs[i].view, view, sizeof g_pairs[i].view);
-            std::memcpy(g_pairs[i].proj, proj, sizeof g_pairs[i].proj);
-            g_pairs[i].count = 0;
-            ++g_npairs;
-        }
-        if (i < g_npairs) ++g_pairs[i].count;
-        ++g_set_matrices_calls;
-    }
+    if (g_metal_draw_hook) metal_arm(world);
     g_set_matrices_next(self, edx, world, view, proj);
 }
 
-// The pair of this frame with the most calls becomes the camera.
-void pick_camera() {
-    unsigned best = kMaxPairs;
-    uint32_t most = 0;
-    for (unsigned i = 0; i < g_npairs; ++i)
-        if (g_pairs[i].count > most) {
-            most = g_pairs[i].count;
-            best = i;
-        }
-    if (best == kMaxPairs) return;
-    g_camera = g_pairs[best];
-    if (!g_camera_valid && g_debug) {
-        const float* v = g_camera.view;
-        const float* p = g_camera.proj;
-        g_mod->info("camera found: %u of %u world draws share one view and projection (view row 3 %.2f %.2f %.2f, projection %.3f %.3f %.3f %.3f)",
-                    g_camera.count, g_set_matrices_calls, v[12], v[13], v[14], p[0], p[5], p[10], p[15]);
-    }
-    g_camera_valid = true;
-    ++g_camera_frames;
-}
-
 // ---- drawing ------------------------------------------------------------------------------------------------------------
-using ClearFn = HRESULT(WINAPI*)(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD);
-ClearFn g_clear_next = nullptr;
-KyubuId g_clear_hook = 0;
 IDirect3DDevice9* g_device = nullptr;
-bool g_no_render_get = false;
+KyubuId g_draw_id = 0;           // the draw callback after the world
 bool g_warned_state_block = false;
 float g_lift = 0.03f;            // blocks: how far a ring stands off its plane, towards the camera
 float g_depth_bias = -0.00005f;
 float g_pixel_default = 0.25f;   // blocks per cell when a caller does not say; 0 is smooth
-uint32_t g_clear_calls = 0, g_depth_clears = 0, g_frames_drawn = 0, g_rings_drawn = 0, g_beams_drawn = 0, g_ghosts_drawn = 0,
+uint32_t g_frames_drawn = 0, g_rings_drawn = 0, g_beams_drawn = 0, g_ghosts_drawn = 0,
          g_circles_drawn = 0, g_swirls_drawn = 0;
-uint32_t g_pulses_drawn = 0, g_chains_drawn = 0;
+uint32_t g_pulses_drawn = 0, g_chains_drawn = 0, g_flakes_drawn = 0;
 
 D3DMATRIX to_d3d(const float* m) {
     D3DMATRIX r;
@@ -143,15 +132,6 @@ D3DMATRIX to_d3d(const float* m) {
     return r;
 }
 
-// The camera's position from a rigid view matrix in D3D's row-vector convention (v' = v * M).
-void camera_position(const float* v, float out[3]) {
-    const float t[3] = {v[12], v[13], v[14]};
-    for (int k = 0; k < 3; ++k) out[k] = -(t[0] * v[k * 4 + 0] + t[1] * v[k * 4 + 1] + t[2] * v[k * 4 + 2]);
-}
-
-// The game's render space is the world's, moved so that its middle is the origin: cube::GameController + 0x1D0 holds two int64, the
-// offset to add to a position's x and y (world units; z is not moved). The game puts it in the camera position it gives the shader
-// (replay shockwave-ring, run 2: the camera's position, the offset and the shader's constant agree).
 uint32_t game_controller() {
     static uintptr_t controller = 0;
     if (!controller) controller = g_mod->symbol("cube::game_controller");
@@ -160,18 +140,12 @@ uint32_t game_controller() {
     return gc;
 }
 
-bool read_render_origin(int64_t org[2]) {
-    const uint32_t gc = game_controller();
-    return gc && g_mod->read(gc + 0x1D8, org[0]) && g_mod->read(gc + 0x1E0, org[1]);
-}
-
-// The map screen: cube::GameController + 0x8006DC is set by the map button and the teleport statue, and while it is set the
-// game draws the world again from straight above (render forces the pitch to 90 degrees) as the map. Effects drawn into that
-// pass show on the map, so none are drawn while it is open.
+// The map screen: cube::GameController.map_open is set by the map button and the teleport statue, and while it is set the game
+// draws the world again from straight above as the map. The draw callback is told by its frame; metal asks here.
 bool map_open() {
     const uint32_t gc = game_controller();
     uint8_t open = 0;
-    return gc && g_mod->read(gc + 0x8006E4, open) && open;
+    return gc && g_mod->read(gc + offsetof(cube_GameController, map_open), open) && open;
 }
 
 // A point's position on the screen (clip space), the way the world shader puts it: view, then projection, row vectors.
@@ -267,11 +241,10 @@ void draw_model(IDirect3DDevice9* dev, const double m[3][3], const double scale[
     if (additive) dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
 }
 
-void draw_effects(IDirect3DDevice9* dev) {
+void draw_effects(IDirect3DDevice9* dev, const KyubuDrawFrame& frame) {
     std::lock_guard<std::mutex> lock(g_mu);
-    if ((g_fx.empty() && g_beams.empty() && g_ghosts.empty() && g_circles.empty() && g_swirls.empty() && g_pulses.empty() && g_chains.empty()) || !g_camera_valid) return;
-    int64_t org[2] = {};
-    if (!read_render_origin(org)) return;
+    if ((g_fx.empty() && g_beams.empty() && g_ghosts.empty() && g_circles.empty() && g_swirls.empty() && g_pulses.empty() && g_chains.empty() && g_flakes.empty()) ) return;
+    const int64_t* org = frame.origin;
 
     // What the draw changes is put back from a state block taken first. (Get* calls would not do on a pure device.)
     IDirect3DStateBlock9* saved = nullptr;
@@ -286,8 +259,8 @@ void draw_effects(IDirect3DDevice9* dev) {
     dev->GetViewport(&vp);
     const float width = vp.Width ? float(vp.Width) : 1024.0f, height = vp.Height ? float(vp.Height) : 768.0f;
     if (g_debug && !g_frames_drawn)
-        g_mod->info("device before the first draw: viewport %lu %lu %lux%lu z %.2f..%.2f; %u (view, projection) pair(s) this frame, the camera has %u draw(s)",
-                    (unsigned long)vp.X, (unsigned long)vp.Y, (unsigned long)vp.Width, (unsigned long)vp.Height, vp.MinZ, vp.MaxZ, g_npairs, g_camera.count);
+        g_mod->info("device before the first draw: viewport %lu %lu %lux%lu z %.2f..%.2f",
+                    (unsigned long)vp.X, (unsigned long)vp.Y, (unsigned long)vp.Width, (unsigned long)vp.Height, vp.MinZ, vp.MaxZ);
 
     // The fixed-function pipeline, alpha-blended, tested against the world's depth and not written to it.
     dev->SetVertexShader(nullptr);
@@ -327,8 +300,27 @@ void draw_effects(IDirect3DDevice9* dev) {
     dev->SetTransform(D3DTS_VIEW, &view);
     dev->SetTransform(D3DTS_PROJECTION, &proj);
 
-    float eye[3];
-    camera_position(g_camera.view, eye);
+    const float* eye = frame.eye;
+
+    // Flakes first: they are solid, so they write the depth and the see-through effects drawn after them blend over them.
+    static std::vector<flakes::Vertex> flake_verts;
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+    for (const auto& fe : g_flakes.effects()) {
+        flakes::build_vertices(fe, flake_verts);
+        if (flake_verts.empty()) continue;
+        D3DMATRIX w = {};
+        w._11 = w._22 = w._33 = w._44 = 1.0f;
+        w._41 = float(double(fe.p.units[0] + org[0]) / flakes::kUnitsPerBlock);
+        w._42 = float(double(fe.p.units[1] + org[1]) / flakes::kUnitsPerBlock);
+        w._43 = float(double(fe.p.units[2]) / flakes::kUnitsPerBlock);
+        dev->SetTransform(D3DTS_WORLD, &w);
+        constexpr size_t kChunk = 3 * 0x8000;   // vertices a call
+        for (size_t at = 0; at < flake_verts.size(); at += kChunk)
+            dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(std::min(kChunk, flake_verts.size() - at) / 3), flake_verts.data() + at, sizeof(flakes::Vertex));
+        ++g_flakes_drawn;
+    }
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+
     static shockwave::Vertex verts[shockwave::kRingVertices];
     static std::vector<shockwave::Vertex> cells;
     bool first = true;
@@ -385,11 +377,13 @@ void draw_effects(IDirect3DDevice9* dev) {
         D3DMATRIX w;
         std::memcpy(&w, wm, sizeof w);
         dev->SetTransform(D3DTS_WORLD, &w);
+        dev->SetRenderState(D3DRS_ZWRITEENABLE, g.p.solid ? TRUE : FALSE);   // a solid ghost hides what is behind it, other ghosts too
         constexpr size_t kChunk = 3 * 0x8000;   // vertices a call: far below any device's primitive limit
         for (size_t at = 0; at < faces.size(); at += kChunk)
             dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(std::min(kChunk, faces.size() - at) / 3), faces.data() + at, sizeof(ghost::Vertex));
         ++g_ghosts_drawn;
     }
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
 
     // Circles: the ring and the star of each, drawn as ghosts are, each stretched by its own scale (the flames rising, the star
     // growing in) and turned by the spin. A star not grown in yet is not drawn, nor a circle whose summon has not landed; the
@@ -505,41 +499,190 @@ void draw_effects(IDirect3DDevice9* dev) {
     saved->Release();
 }
 
-HRESULT WINAPI clear_hook(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil) {
-    ++g_clear_calls;
-    // The game clears the depth buffer once a frame, between the world and the interface: that is where rings go.
-    // (Once a frame: a later depth-only clear would draw them again, over the interface.)
-    if (flags == D3DCLEAR_ZBUFFER && count == 0 && !rects) {
-        ++g_depth_clears;
-        if (!g_drawn_this_frame) {
-            g_drawn_this_frame = true;
-            pick_camera();
-            if (!map_open()) draw_effects(dev);
-        }
+// KY_DRAW_AFTER_WORLD, once a frame on the game thread. The frame's matrices are the ones the world was drawn with.
+void KYUBU_CALL draw_after_world(const KyubuDrawFrame* frame, void*) {
+    // Effects drawn into the map screen's pass would show on the map.
+    if ((frame->flags & KY_DRAW_FRAME_MAP) || !g_device) return;
+    std::memcpy(g_camera.view, frame->view, sizeof g_camera.view);
+    std::memcpy(g_camera.proj, frame->projection, sizeof g_camera.proj);
+    if (!g_camera_valid && g_debug) {
+        const float* v = g_camera.view;
+        const float* p = g_camera.proj;
+        g_mod->info("first frame: view row 3 %.2f %.2f %.2f, projection %.3f %.3f %.3f %.3f", v[12], v[13], v[14], p[0], p[5], p[10], p[15]);
     }
-    return g_clear_next(dev, count, rects, flags, color, z, stencil);
+    g_camera_valid = true;
+    ++g_camera_frames;
+    draw_effects(g_device, *frame);
 }
 
-// Hooks the device's Clear once there is a device.
-void try_hook_device() {
-    if (g_clear_hook || g_no_render_get) return;
-    // render_get is a loader 1.1 call: a table that stops before it is an older loader
-    if (g_mod->api()->size < offsetof(KyubuApi, render_get) + sizeof(void*)) {
-        g_no_render_get = true;
-        g_mod->warn("this Kyubu is older than the render_get call: shockwaves will not be drawn");
+// Registered once, at the first world: the call needs a world loaded, and the callback lasts as long as the mod.
+void KYUBU_CALL register_draw_task(void*) {
+    if (g_draw_id) return;
+    const KyubuResult r = g_mod->render_draw_register_at(KY_DRAW_AFTER_WORLD, &draw_after_world, nullptr, &g_draw_id);
+    if (r != KY_OK) {
+        g_draw_id = 0;
+        g_mod->warn("cannot register a draw after the world (%d): shockwaves are not drawn", int(r));
         return;
     }
+    g_mod->info("drawing registered after the world (shockwaves are drawn before the game clears the depth buffer)");
+}
+
+// ---- metal: the overlay --------------------------------------------------------------------------------------------------------
+// A slice's marked quads, kept while the game keeps its buffers. The references stop a new buffer from taking the same address.
+struct MetalSlice {
+    IDirect3DVertexBuffer9* vertices = nullptr;
+    IDirect3DIndexBuffer9* indices = nullptr;
+    metal::Slice slice;
+    uint32_t generation = 0;
+    uint32_t last_frame = 0;
+    std::vector<metal::Vertex> triangles;
+};
+using DrawIndexedFn = HRESULT(WINAPI*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+DrawIndexedFn g_draw_indexed_next = nullptr;
+std::unordered_map<IDirect3DIndexBuffer9*, MetalSlice> g_metal_cache;
+uint32_t g_metal_frame = 0, g_metal_draws = 0, g_metal_builds = 0, g_metal_read_failures = 0;
+bool g_metal_hook_failed = false, g_metal_logged_read = false;
+constexpr uint32_t kMetalKeepFrames = 300;
+
+void metal_release(MetalSlice& s) {
+    if (s.vertices) s.vertices->Release();
+    if (s.indices) s.indices->Release();
+    s.vertices = nullptr;
+    s.indices = nullptr;
+}
+
+// Reads the slice's buffers once and keeps the quads of its marked blocks. Called with g_metal_mu held.
+bool metal_build(MetalSlice& s, UINT vertex_count, UINT primitives) {
+    s.triangles.clear();
+    s.generation = g_metal.generation();
+    ++g_metal_builds;
+    D3DVERTEXBUFFER_DESC vd{};
+    D3DINDEXBUFFER_DESC id{};
+    if (FAILED(s.vertices->GetDesc(&vd)) || FAILED(s.indices->GetDesc(&id))) return false;
+    const uint64_t index_count = uint64_t(primitives) * 3;
+    if (id.Format != D3DFMT_INDEX32 || uint64_t(vertex_count) * sizeof(metal::Vertex) > vd.Size || index_count * 4 > id.Size) return false;
+    void* vp = nullptr;
+    void* ip = nullptr;
+    if (FAILED(s.vertices->Lock(0, 0, &vp, D3DLOCK_READONLY))) return false;
+    if (FAILED(s.indices->Lock(0, 0, &ip, D3DLOCK_READONLY))) {
+        s.vertices->Unlock();
+        return false;
+    }
+    g_metal.pick(s.slice, static_cast<const metal::Vertex*>(vp), vertex_count, static_cast<const uint32_t*>(ip), uint32_t(index_count),
+                 &s.triangles);
+    s.indices->Unlock();
+    s.vertices->Unlock();
+    return true;
+}
+
+// After the game's draw of a slice: its marked quads again, from its own vertices, with the shader's shininess (c4) on. The depth is
+// the same, so the game's LESSEQUAL lets them win without a bias.
+void metal_overlay(IDirect3DDevice9* dev, UINT vertex_count, UINT primitives) {
+    DWORD cull = 0;
+    if (FAILED(dev->GetRenderState(D3DRS_CULLMODE, &cull)) || cull != D3DCULL_CW) return;   // the water pass draws with no culling
+    IDirect3DVertexBuffer9* vb = nullptr;
+    IDirect3DIndexBuffer9* ib = nullptr;
+    UINT offset = 0, stride = 0;
+    if (FAILED(dev->GetStreamSource(0, &vb, &offset, &stride)) || !vb) return;
+    if (FAILED(dev->GetIndices(&ib)) || !ib) {
+        vb->Release();
+        return;
+    }
+    bool failed_read = false, first_read = false;
+    size_t first_quads = 0;
+    if (offset == 0 && stride == sizeof(metal::Vertex)) {
+        std::lock_guard<std::mutex> lock(g_metal_mu);
+        MetalSlice& s = g_metal_cache[ib];
+        if (!s.indices) {
+            ib->AddRef();
+            s.indices = ib;
+        }
+        if (s.vertices != vb) {
+            if (s.vertices) s.vertices->Release();
+            vb->AddRef();
+            s.vertices = vb;
+            s.generation = 0;
+        }
+        if (s.slice.cx != g_metal_slice.cx || s.slice.cy != g_metal_slice.cy || s.slice.base_z != g_metal_slice.base_z) {
+            s.slice = g_metal_slice;
+            s.generation = 0;
+        }
+        s.last_frame = g_metal_frame;
+        if (s.generation != g_metal.generation()) {
+            if (!metal_build(s, vertex_count, primitives)) {
+                ++g_metal_read_failures;
+                failed_read = g_metal_read_failures == 1;
+            } else if (!g_metal_logged_read && !s.triangles.empty()) {
+                g_metal_logged_read = true;
+                first_read = true;
+                first_quads = s.triangles.size() / 6;
+            }
+        }
+        if (!s.triangles.empty()) {
+            static const float on[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+            float was[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            DWORD zfunc = D3DCMP_LESSEQUAL;
+            dev->GetPixelShaderConstantF(4, was, 1);
+            dev->GetRenderState(D3DRS_ZFUNC, &zfunc);
+            dev->SetPixelShaderConstantF(4, on, 1);
+            dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+            if (SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(s.triangles.size() / 3), s.triangles.data(), sizeof(metal::Vertex))))
+                ++g_metal_draws;
+            dev->SetRenderState(D3DRS_ZFUNC, zfunc);
+            dev->SetPixelShaderConstantF(4, was, 1);
+            dev->SetStreamSource(0, vb, offset, stride);   // DrawPrimitiveUP leaves stream 0 empty
+        }
+    }
+    ib->Release();
+    vb->Release();
+    if (failed_read) g_mod->warn("metal: cannot read a chunk's mesh: its blocks will not shimmer");
+    if (first_read) g_mod->info("metal: first marked slice read from the game's mesh (%u quad(s))", unsigned(first_quads));
+}
+
+HRESULT WINAPI draw_indexed_hook(IDirect3DDevice9* dev, D3DPRIMITIVETYPE type, INT base, UINT min_index, UINT vertex_count, UINT start,
+                                 UINT primitives) {
+    const HRESULT hr = g_draw_indexed_next(dev, type, base, min_index, vertex_count, start, primitives);
+    if (g_metal_armed) {
+        g_metal_armed = false;
+        if (SUCCEEDED(hr) && type == D3DPT_TRIANGLELIST && base == 0 && min_index == 0 && start == 0) metal_overlay(dev, vertex_count, primitives);
+    }
+    return hr;
+}
+
+// Each frame: what the draw needs from the game, the hook once a set exists, and the cache's old entries.
+void metal_frame() {
+    ++g_metal_frame;
+    const bool live = g_metal_live.load(std::memory_order_relaxed);
+    if (live) {
+        g_metal_controller = game_controller();
+        g_metal_map = map_open();
+        if (!g_metal_draw_hook && !g_metal_hook_failed && g_device) {
+            // IDirect3DDevice9::DrawIndexedPrimitive is slot 82 of the device's vtable.
+            if (g_mod->api()->hook_vtable(g_mod->handle(), g_device, 82, reinterpret_cast<void*>(&draw_indexed_hook), 0,
+                                          reinterpret_cast<void**>(&g_draw_indexed_next), &g_metal_draw_hook) != KY_OK) {
+                g_metal_draw_hook = 0;
+                g_metal_hook_failed = true;
+                g_mod->warn("metal: cannot hook the device's DrawIndexedPrimitive: blocks will not shimmer");
+            }
+        }
+    }
+    if (g_metal_frame % 60 != 0) return;
+    std::lock_guard<std::mutex> lock(g_metal_mu);
+    for (auto it = g_metal_cache.begin(); it != g_metal_cache.end();) {
+        if (!live || g_metal_frame - it->second.last_frame > kMetalKeepFrames) {
+            metal_release(it->second);
+            it = g_metal_cache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// The Direct3D device, as soon as the game has one.
+void try_get_device() {
+    if (g_device) return;
     KyubuRenderData rd{};
-    if (g_mod->api()->render_get(g_mod->handle(), &rd) != KY_OK || !rd.device) return;
-    g_device = static_cast<IDirect3DDevice9*>(rd.device);
-    // IDirect3DDevice9::Clear is slot 43 of the device's vtable.
-    if (g_mod->api()->hook_vtable(g_mod->handle(), g_device, 43, reinterpret_cast<void*>(&clear_hook), 0,
-                                  reinterpret_cast<void**>(&g_clear_next), &g_clear_hook) != KY_OK) {
-        g_clear_hook = 0;
-        g_mod->warn("cannot hook the device's Clear: shockwaves will not be drawn");
-        return;
-    }
-    g_mod->info("drawing hooked on the device (shockwaves are drawn before the game clears the depth buffer)");
+    if (g_mod->render_get(&rd) == KY_OK && rd.device) g_device = static_cast<IDirect3DDevice9*>(rd.device);
 }
 
 // ---- the interface ------------------------------------------------------------------------------------------------------
@@ -614,7 +757,7 @@ void start_build(const std::shared_ptr<Build>& build) {
     try {
         std::thread([build] { build->run(); }).detach();
     } catch (...) {
-        build->run();   // no thread to be had: made here, as before
+        build->run();   // no thread to be had: made here instead
     }
 }
 
@@ -687,7 +830,7 @@ uint32_t ci_spawn(const EmCircleDef* d) {
         try {
             std::thread([build] { build->run(); }).detach();
         } catch (...) {
-            build->run();   // no thread to be had: made here, as before
+            build->run();   // no thread to be had: made here instead
         }
     }
     return id;
@@ -797,6 +940,35 @@ void pu_clear() {
 }
 EmPulseApi g_pulse_api = {sizeof(EmPulseApi), EM_PULSE_VERSION, &pu_spawn, &pu_radius, &pu_cancel, &pu_count, &pu_clear};
 
+uint32_t fl_spawn(const EmFlakesDef* d) {
+    flakes::Params p;
+    std::string why;
+    if (!flakes::make_params(d, &p, &why)) {
+        g_mod->warn("flakes refused: %s", why.c_str());
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(g_mu);
+    const uint32_t id = g_flakes.spawn(p);
+    if (!id && !g_logged_flakes_full) {
+        g_logged_flakes_full = true;
+        g_mod->warn("flakes refused: %u effects are alive already", flakes::kMaxEffects);
+    }
+    return id;
+}
+int fl_cancel(uint32_t id) {
+    std::lock_guard<std::mutex> lock(g_mu);
+    return g_flakes.cancel(id) ? 1 : 0;
+}
+uint32_t fl_count() {
+    std::lock_guard<std::mutex> lock(g_mu);
+    return uint32_t(g_flakes.size());
+}
+void fl_clear() {
+    std::lock_guard<std::mutex> lock(g_mu);
+    g_flakes.clear();
+}
+EmFlakesApi g_flakes_api = {sizeof(EmFlakesApi), EM_FLAKES_VERSION, &fl_spawn, &fl_cancel, &fl_count, &fl_clear};
+
 uint32_t ch_spawn(const EmChainsDef* d) {
     chains::Params p;
     std::string why;
@@ -842,53 +1014,34 @@ EmChainsApi g_chains_api = {sizeof(EmChainsApi), EM_CHAINS_VERSION, &ch_spawn, &
 
 // ---- the game's own particles -------------------------------------------------------------------------------------------
 // Kyubu's particle_spawn queues a record and pushes it on the World step's output, where the game plays it. This is the mod's table
-// of presets over it, and a trace of what the game itself pushes (the hook is installed the first time `emtweaks:trace on` runs).
+// of presets over it, and a trace of what the game itself pushes (Kyubu's particle.push event, subscribed the first time
+// `emtweaks:trace on` runs).
 std::mutex g_pmu;
 vparticles::Presets g_presets;
 vparticles::Trace g_trace;
 bool g_trace_on = false;
-KyubuId g_push_hook = 0;
-uintptr_t g_image_lo = 0, g_image_hi = 0;
+KyubuId g_push_sub = 0;
 uint32_t g_particles_spawned = 0, g_particles_refused = 0;
 
-#if defined(_MSC_VER)
-#include <intrin.h>
-#define EM_RETURN_ADDRESS() ((uintptr_t)_ReturnAddress())
-#else
-#define EM_RETURN_ADDRESS() ((uintptr_t)__builtin_return_address(0))
-#endif
-
-using PushFn = void(__fastcall*)(void* list, void* edx, const cube_ParticleData* p);
-PushFn g_push_next = nullptr;
-
-void __fastcall push_hook(void* list, void* edx, const cube_ParticleData* p) {
-    if (g_trace_on && p) {
-        vparticles::Seen s{};
-        s.ret = EM_RETURN_ADDRESS();
-        s.from_game = s.ret >= g_image_lo && s.ret < g_image_hi;
-        s.type = p->particle_type;
-        s.count = p->count;
-        s.scale = p->scale;
-        s.spreading = p->spreading;
-        std::memcpy(s.accel, p->accel, sizeof s.accel);
-        std::memcpy(s.color, p->color, sizeof s.color);
-        std::lock_guard<std::mutex> lock(g_pmu);
-        g_trace.note(s);
-    }
-    g_push_next(list, edx, p);
+void on_particle_push(KyubuEvent& ev) {
+    const auto* d = kyubu::Mod::data<KyubuParticlePushData>(ev);
+    if (!g_trace_on || !d) return;
+    vparticles::Seen s{};
+    s.ret = d->caller;
+    s.from_game = d->from_game != 0;
+    s.type = d->particle.type;
+    s.count = d->particle.count;
+    s.scale = d->particle.scale;
+    s.spreading = d->particle.spreading;
+    std::memcpy(s.accel, d->particle.accel, sizeof s.accel);
+    std::memcpy(s.color, d->particle.color, sizeof s.color);
+    std::lock_guard<std::mutex> lock(g_pmu);
+    g_trace.note(s);
 }
 
-bool ensure_trace_hook() {
-    if (g_push_hook) return true;
-    if (!g_image_lo) {
-        const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-        g_image_lo = base;
-        g_image_hi = base + nt->OptionalHeader.SizeOfImage;
-    }
-    g_push_hook = g_mod->hook("step_output_push_particle", &push_hook, &g_push_next);
-    return g_push_hook != 0;
+bool ensure_trace_events() {
+    if (!g_push_sub) g_push_sub = g_mod->on("particle.push", &on_particle_push);
+    return g_push_sub != 0;
 }
 
 // Queues one effect. False, with the reason, when the definition or the game refuses it.
@@ -1122,14 +1275,114 @@ void KYUBU_CALL cmd_shockwave(const char* args, KyubuPrintFn print, void* pctx, 
     print(pctx, line);
 }
 
+// ---- metal: the interface and the console -------------------------------------------------------------------------------------
+uint32_t mt_add(const EmMetalDef* d) {
+    if (!g_metal_enabled) {
+        g_mod->warn("metal refused: the option `metal` is off");
+        return 0;
+    }
+    std::string why;
+    uint32_t id;
+    {
+        std::lock_guard<std::mutex> lock(g_metal_mu);
+        id = g_metal.add(d, &why);
+        g_metal_live.store(g_metal.size() != 0, std::memory_order_relaxed);
+    }
+    if (!id) g_mod->warn("metal refused: %s", why.c_str());
+    return id;
+}
+int mt_remove(uint32_t id) {
+    std::lock_guard<std::mutex> lock(g_metal_mu);
+    const bool done = g_metal.remove(id);
+    g_metal_live.store(g_metal.size() != 0, std::memory_order_relaxed);
+    return done ? 1 : 0;
+}
+int mt_update(uint32_t id, const EmMetalBlock* blocks, uint32_t count) {
+    std::string why;
+    bool done;
+    {
+        std::lock_guard<std::mutex> lock(g_metal_mu);
+        done = g_metal.update(id, blocks, count, &why);
+    }
+    if (!done) g_mod->warn("metal update refused: %s", why.c_str());
+    return done ? 1 : 0;
+}
+uint32_t mt_count() {
+    std::lock_guard<std::mutex> lock(g_metal_mu);
+    return uint32_t(g_metal.size());
+}
+void mt_clear() {
+    std::lock_guard<std::mutex> lock(g_metal_mu);
+    g_metal.clear();
+    g_metal_live.store(false, std::memory_order_relaxed);
+}
+EmMetalApi g_metal_api = {sizeof(EmMetalApi), EM_METAL_VERSION, mt_add, mt_remove, mt_update, mt_count, mt_clear};
+
+void KYUBU_CALL cmd_metal(const char* args, KyubuPrintFn print, void* pctx, void*) {
+    const std::vector<std::string> words = vparticles::split_words(args);
+    char line[200];
+    const std::string verb = words.empty() ? "help" : words[0];
+    if (verb == "add") {
+        std::vector<int32_t> numbers;
+        float color[3] = {0.0f, 0.0f, 0.0f};
+        for (size_t i = 1; i < words.size(); ++i) {
+            if (words[i].rfind("color=", 0) == 0) {
+                if (std::sscanf(words[i].c_str() + 6, "%f,%f,%f", &color[0], &color[1], &color[2]) != 3) {
+                    print(pctx, "emtweaks: color=r,g,b, each 0 to 1");
+                    return;
+                }
+                continue;
+            }
+            char* end = nullptr;
+            const long n = std::strtol(words[i].c_str(), &end, 10);
+            if (end == words[i].c_str() || *end) {
+                print(pctx, "emtweaks: emtweaks:metal add x y z [x y z ...] [color=r,g,b]");
+                return;
+            }
+            numbers.push_back(int32_t(n));
+        }
+        if (numbers.empty() || numbers.size() % 3 != 0) {
+            print(pctx, "emtweaks: emtweaks:metal add x y z [x y z ...] [color=r,g,b]");
+            return;
+        }
+        std::vector<EmMetalBlock> blocks;
+        for (size_t i = 0; i < numbers.size(); i += 3) blocks.push_back({numbers[i], numbers[i + 1], numbers[i + 2]});
+        EmMetalDef d{};
+        d.size = sizeof d;
+        d.blocks = blocks.data();
+        d.count = uint32_t(blocks.size());
+        for (int k = 0; k < 3; ++k) d.color[k] = color[k];
+        const uint32_t id = mt_add(&d);
+        std::snprintf(line, sizeof line, id ? "emtweaks: metal set %u, %u block(s)" : "emtweaks: refused (see the log)", id, d.count);
+        print(pctx, line);
+    } else if (verb == "remove" && words.size() == 2) {
+        const uint32_t id = uint32_t(std::strtoul(words[1].c_str(), nullptr, 10));
+        print(pctx, mt_remove(id) ? "emtweaks: metal set removed" : "emtweaks: no such set");
+    } else if (verb == "list") {
+        std::lock_guard<std::mutex> lock(g_metal_mu);
+        std::snprintf(line, sizeof line, "emtweaks: %u metal set(s), %u block(s)", unsigned(g_metal.size()), g_metal.total_blocks());
+        print(pctx, line);
+        for (const metal::Set& s : g_metal.sets()) {
+            std::snprintf(line, sizeof line, "  set %u: %u block(s), first at %d %d %d, %s", s.id, unsigned(s.blocks.size()), s.blocks[0].x,
+                          s.blocks[0].y, s.blocks[0].z, s.has_tint ? "tinted" : "own colours");
+            print(pctx, line);
+        }
+    } else if (verb == "clear") {
+        mt_clear();
+        print(pctx, "emtweaks: every metal set ended");
+    } else {
+        print(pctx, "emtweaks:metal add x y z [x y z ...] [color=r,g,b] | remove <id> | list | clear");
+    }
+}
+
 void KYUBU_CALL cmd_status(const char*, KyubuPrintFn print, void* pctx, void*) {
     char line[256];
     std::lock_guard<std::mutex> lock(g_mu);
-    std::snprintf(line, sizeof line, "emtweaks: %u shockwave(s) alive; camera %s (%u frame(s), %u setMatrices call(s), %u pair(s) now)",
-                  unsigned(g_fx.size()), g_camera_valid ? "known" : "not seen yet", g_camera_frames, g_set_matrices_calls, g_npairs);
+    std::snprintf(line, sizeof line, "emtweaks: %u shockwave(s) alive; camera %s (%u frame(s))", unsigned(g_fx.size()),
+                  g_camera_valid ? "known" : "not seen yet", g_camera_frames);
     print(pctx, line);
-    std::snprintf(line, sizeof line, "emtweaks: device %s; %u Clear call(s), %u of them depth-only; %u frame(s) drawn, %u ring(s)",
-                  g_clear_hook ? "hooked" : "not hooked", g_clear_calls, g_depth_clears, g_frames_drawn, g_rings_drawn);
+    std::snprintf(line, sizeof line, "emtweaks: draw after the world %s; %u frame(s) drawn, %u ring(s)",
+                  g_draw_id ? "registered" : "not registered", g_frames_drawn, g_rings_drawn);
     print(pctx, line);
     std::snprintf(line, sizeof line,
                   "emtweaks: %u beam(s), %u ghost(s), %u circle(s) and %u swirl(s) alive; %u beam(s), %u ghost(s), %u circle(s) and %u swirl(s) drawn",
@@ -1141,6 +1394,13 @@ void KYUBU_CALL cmd_status(const char*, KyubuPrintFn print, void* pctx, void*) {
         std::snprintf(line, sizeof line, "emtweaks: particles: %u started, %u refused, %u preset(s); trace %s (%llu record(s) from the game)",
                       g_particles_spawned, g_particles_refused, unsigned(g_presets.size()), g_trace_on ? "on" : "off",
                       (unsigned long long)g_trace.total());
+    }
+    print(pctx, line);
+    {
+        std::lock_guard<std::mutex> mlock(g_metal_mu);
+        std::snprintf(line, sizeof line, "emtweaks: metal: %u set(s), %u block(s), draw hook %s, %u slice(s) cached, %u built, %u draw(s), %u read failure(s)",
+                      unsigned(g_metal.size()), g_metal.total_blocks(), g_metal_draw_hook ? "on" : "off", unsigned(g_metal_cache.size()),
+                      g_metal_builds, g_metal_draws, g_metal_read_failures);
     }
     print(pctx, line);
     if (g_camera_valid) {
@@ -1340,8 +1600,8 @@ void KYUBU_CALL cmd_trace(const char* args, KyubuPrintFn print, void* pctx, void
     const std::string w = words.empty() ? "dump" : words[0];
     char line[360];
     if (w == "on") {
-        if (!ensure_trace_hook()) {
-            print(pctx, "emtweaks: cannot hook step_output_push_particle on this build (see the log)");
+        if (!ensure_trace_events()) {
+            print(pctx, "emtweaks: the particle.push event is not available on this build (see the log)");
             return;
         }
         g_trace_on = true;
@@ -1402,7 +1662,7 @@ struct DemoSwirl {
 };
 DemoSwirl g_demo_swirl;
 
-// The console's pulse may chain two stand-in creatures as the ring reaches them (the Water Mage's preview): sets waiting their time.
+// The console's pulse may chain two stand-in creatures as the ring reaches them: sets waiting their time.
 struct PendingChains {
     double ms;
     EmChainsDef d;
@@ -1649,7 +1909,7 @@ void KYUBU_CALL cmd_ghost(const char* args, KyubuPrintFn print, void* pctx, void
         print(pctx, ("emtweaks: cannot read " + keys[0] + " from data1.db (model=<a model's key>)").c_str());
         return;
     }
-    if (white)   // every voxel pure white, an empty one left empty: the Sniper's look
+    if (white)   // every voxel pure white, an empty one left empty
         for (size_t i = 12; i + 2 < bytes.size(); i += 3)
             if (bytes[i] | bytes[i + 1] | bytes[i + 2]) bytes[i] = bytes[i + 1] = bytes[i + 2] = 255;
     // The ghost stands 2 blocks ahead of the player at chest height; its yaw counts from the way the player looks.
@@ -1710,9 +1970,9 @@ void KYUBU_CALL cmd_ghost(const char* args, KyubuPrintFn print, void* pctx, void
 // emtweaks:circle [clear] [pos=here|x,y,z] [forward=] [up=] [radius=] [voxel=] [width=] [flames=] [star=N|N/K|none] [inner=]
 //   [color=r,g,b] [tip=r,g,b] [starcolor=r,g,b] [seed=] [alpha=] [rise=s] [delay=s] [grow=s] [spin=deg/s] [pulse=] [hz=]
 //   [fade_in=s] [life=s] [fade=s] [yaw=] [pitch=] [roll=] [summon=s] [points=] [height=] [sradius=] [sspin=] [svoxel=] [stilt=deg]
-//   [scolor=r,g,b]   (pos and lengths in blocks, times in seconds)
-// The default is the Fire Mage's look, 4 blocks ahead of the player on the ground, summoned over 1.5 s. A new one ends the
-// console's last.
+//   [vanish=0|1] [scolor=r,g,b]   (pos and lengths in blocks, times in seconds)
+// The default is a circle of fire 4 blocks ahead of the player on the ground, summoned over 1.5 s. A new one ends the console's
+// last.
 uint32_t g_demo_circle = 0;
 uint32_t ticks_of(double seconds) { return seconds > 0 ? uint32_t(std::lround(seconds * 1000.0 / circle::kTickMs)) : 0; }
 
@@ -1854,9 +2114,9 @@ void KYUBU_CALL cmd_circle(const char* args, KyubuPrintFn print, void* pctx, voi
 // emtweaks:swirl [hands|descent|clear] [pos=here|x,y,z] [forward=] [up=] [follow=0|1] [inner=0|1] [style=embers|sparks] [points=]
 //   [radius=] [voxel=] [height=] [height_end=] [spin=] [spin_end=] [travel=s] [ease=smooth|linear|in|out] [tail=degrees] [tilt=degrees] [seed=]
 //   [add=0|1] [grow=0|1] [alpha=] [scale=] [fade_in=s] [life=s] [fade=s]   (pos and lengths in blocks)
-// `hands` (the default) is the Fire Mage's embers as the preview has them, over the player's head and following it: a ring of 8
-// turning clockwise at 750 degrees a second and, 0.43 blocks over it, a ring half its size, upside down, at 1200 (`inner=0` for the
-// first alone). `descent` is the preview's two points coming down onto a spot 4 blocks ahead in 1.5 s. A new one ends the last.
+// `hands` (the default) is embers over the player's head, following it: a ring of 8 turning clockwise at 750 degrees a second
+// and, 0.43 blocks over it, a ring 0.55 its size, upside down, at 1200 (`inner=0` for the first alone). `descent` is two points
+// coming down onto a spot 4 blocks ahead in 1.5 s. A new one ends the last.
 void KYUBU_CALL cmd_swirl(const char* args, KyubuPrintFn print, void* pctx, void*) {
     EmSwirlDef d = {};
     d.size = sizeof d;
@@ -1867,7 +2127,7 @@ void KYUBU_CALL cmd_swirl(const char* args, KyubuPrintFn print, void* pctx, void
         d = EmSwirlDef{};
         d.size = sizeof d;
         d.style = EM_SWIRL_EMBERS;
-        d.radius = 8 * swirl::kDefaultVoxel;   // the preview's ring of 8 voxels
+        d.radius = 8 * swirl::kDefaultVoxel;   // a ring of 8 voxels
         d.spin = -750.0f;
         d.grow = 1;
         descent = false;
@@ -1895,7 +2155,7 @@ void KYUBU_CALL cmd_swirl(const char* args, KyubuPrintFn print, void* pctx, void
                 d.size = sizeof d;
                 descent = true;
                 d.style = EM_SWIRL_SPARKS;
-                d.radius = 16 * swirl::kDefaultVoxel;   // the preview's circle of 16 voxels
+                d.radius = 16 * swirl::kDefaultVoxel;   // a ring of 16 voxels
                 d.height = 30 * swirl::kDefaultVoxel;   // 30 voxels up
                 d.height_end = 0.0f;
                 d.spin = -300.0f;
@@ -1963,7 +2223,7 @@ void KYUBU_CALL cmd_swirl(const char* args, KyubuPrintFn print, void* pctx, void
     const bool follows = !have_pos && (follow < 0 ? !descent : follow == 1);
     const bool two = inner < 0 ? !descent && d.style == EM_SWIRL_EMBERS : inner == 1;
     const float voxel = d.voxel_size > 0.0f ? d.voxel_size : swirl::kDefaultVoxel;
-    // the preview's embers sit 2.5 blocks over the feet and 0.55 ahead (between the raised hands); the points' cores end on the ground
+    // the embers sit 2.5 blocks over the feet and 0.55 ahead (between raised hands); the descending points' cores end on the ground
     const double ahead = forward_set ? forward : descent ? 4.0 : 0.55;
     const double above = (up_set ? up : descent ? 0.0 : 2.5) + (descent ? 1.5 * voxel : 0.0);
     double at[3] = {pos[0], pos[1], pos[2] + (have_pos ? up : 0.0)};
@@ -1984,7 +2244,7 @@ void KYUBU_CALL cmd_swirl(const char* args, KyubuPrintFn print, void* pctx, void
     for (int k = 0; k < 2; ++k)
         if (g_demo_swirl.ids[k]) sl_cancel(g_demo_swirl.ids[k]);
     g_demo_swirl = DemoSwirl{};
-    constexpr double kInnerUp = 5 * swirl::kDefaultVoxel;   // the preview's inner ring: 5 voxels higher, 0.55 the size, 1.6 as fast
+    constexpr double kInnerUp = 5 * swirl::kDefaultVoxel;   // the inner ring: 5 voxels higher, 0.55 the size, 1.6 as fast
     for (int k = 0; k < (two ? 2 : 1); ++k) {
         EmSwirlDef e = d;
         const double z = at[2] + (k ? kInnerUp : 0.0);
@@ -2014,11 +2274,139 @@ void KYUBU_CALL cmd_swirl(const char* args, KyubuPrintFn print, void* pctx, void
     print(pctx, line);
 }
 
+// emtweaks:flakes [chip|burst|clear] [colors=r,g,b/r,g,b/...] [pos=here|x,y,z] [forward=] [up=] [extent=x,y,z] [floor=z|none] [count=]
+//   [voxel=] [cells=min,max] [speed=] [random=] [lift=] [gravity=] [drag=] [life=] [spin=] [seed=]   (lengths in blocks, colours 0 to 255)
+// `chip` (the default) is a few small 3D pieces knocked off, `burst` a whole shell going. Without pos= they leave an egg-sized shape standing on
+// the ground in front of the player.
+void KYUBU_CALL cmd_flakes(const char* args, KyubuPrintFn print, void* pctx, void*) {
+    EmFlakesDef d = {};
+    d.size = sizeof d;
+    d.extent[0] = d.extent[1] = 0.6f;
+    d.extent[2] = 0.8f;
+    d.count = 6;
+    d.speed = 2.4f;
+    d.life = 0.9f;
+    d.color_count = 1;
+    d.colors[0][0] = d.colors[0][1] = d.colors[0][2] = 0.85f;
+    static uint32_t s_seed = 1;
+    d.seed = s_seed++;
+    bool have_pos = false, no_floor = false, have_floor = false;
+    double pos[3] = {0, 0, 0}, forward = 2.5, up = 0.8, floor_z = 0;
+    const auto words = vparticles::split_words(args);
+    for (const auto& t : words)
+        if (t == "burst") {
+            d.count = 24;
+            d.speed = 4.2f;
+            d.life = 1.3f;
+        }
+    for (const auto& t : words) {
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos) {
+            if (t == "clear") {
+                fl_clear();
+                print(pctx, "emtweaks: every flake effect ended");
+                return;
+            }
+            if (t != "chip" && t != "burst") {
+                print(pctx, ("emtweaks: unknown word '" + t + "' (chip, burst, clear or key=value)").c_str());
+                return;
+            }
+            continue;
+        }
+        const std::string k = t.substr(0, eq), v = t.substr(eq + 1);
+        const float x = std::strtof(v.c_str(), nullptr);
+        const uint32_t u = uint32_t(std::max(0L, std::strtol(v.c_str(), nullptr, 10)));
+        float f[3] = {};
+        bool ok = true;
+        if (k == "colors" || k == "color") {
+            uint32_t n = 0;
+            for (size_t at = 0; ok && at <= v.size();) {
+                size_t end = v.find('/', at);
+                if (end == std::string::npos) end = v.size();
+                ok = n < EM_FLAKES_MAX_COLORS && parse_floats(v.substr(at, end - at), f, 3);
+                if (ok) {
+                    for (int c = 0; c < 3; ++c) d.colors[n][c] = f[c] / 255.0f;
+                    ++n;
+                }
+                at = end + 1;
+            }
+            if (ok) d.color_count = n;
+        } else if (k == "pos") {
+            if (v == "here") have_pos = false;
+            else {
+                ok = parse_floats(v, f, 3);
+                for (int i = 0; i < 3; ++i) pos[i] = f[i];
+                have_pos = ok;
+            }
+        } else if (k == "forward") forward = x;
+        else if (k == "up") up = x;
+        else if (k == "extent") {
+            ok = parse_floats(v, f, 3);
+            if (ok) std::memcpy(d.extent, f, sizeof f);
+        } else if (k == "floor") {
+            if (v == "none") no_floor = true;
+            else {
+                floor_z = x;
+                have_floor = true;
+            }
+        } else if (k == "count") d.count = u;
+        else if (k == "voxel") d.voxel_size = x;
+        else if (k == "cells") {
+            ok = parse_floats(v, f, 2) && f[0] >= 1.0f && f[1] >= f[0];
+            if (ok) {
+                d.cells_min = uint32_t(f[0]);
+                d.cells_max = uint32_t(f[1]);
+            }
+        }
+        else if (k == "speed") d.speed = x;
+        else if (k == "random") d.speed_random = x;
+        else if (k == "lift") d.lift = x;
+        else if (k == "gravity") d.gravity = x;
+        else if (k == "drag") d.drag = x;
+        else if (k == "life") d.life = x;
+        else if (k == "spin") d.spin = x;
+        else if (k == "seed") d.seed = u;
+        else ok = false;
+        if (!ok) {
+            print(pctx, ("emtweaks: cannot read '" + t + "'").c_str());
+            return;
+        }
+    }
+    double at[3] = {pos[0], pos[1], pos[2]};
+    if (!have_pos) {
+        const Pose pose = player_pose();
+        if (!pose.ok) {
+            print(pctx, "emtweaks: no player to put the flakes at (load a world, or give pos=x,y,z in blocks)");
+            return;
+        }
+        at[0] = pose.pos[0] + pose.fwd[0] * forward;
+        at[1] = pose.pos[1] + pose.fwd[1] * forward;
+        at[2] = pose.pos[2] + up;
+        if (!have_floor) {
+            floor_z = pose.pos[2];
+            have_floor = true;
+        }
+    }
+    for (int i = 0; i < 3; ++i) d.pos[i] = int64_t(std::llround(at[i] * flakes::kUnitsPerBlock));
+    if (have_floor && !no_floor) {
+        d.flags |= EM_FLAKES_FLOOR;
+        d.floor_z = int64_t(std::llround(floor_z * flakes::kUnitsPerBlock));
+    }
+    const uint32_t id = fl_spawn(&d);
+    if (!id) {
+        print(pctx, "emtweaks: refused (see the log)");
+        return;
+    }
+    char line[160];
+    std::snprintf(line, sizeof line, "emtweaks: flakes %u, %u of them at %.1f, %.1f, %.1f", id, d.count, at[0], at[1], at[2]);
+    print(pctx, line);
+}
+
 // emtweaks:pulse [clear] [pos=here|x,y,z] [up=] [radius=] [start=] [voxel=] [time=s] [lag=] [alpha=] [add=0|1] [seed=] [chains=0|1]
 //   (pos and lengths in blocks)
-// The Water Mage's pulse as its preview has it: a ring from the player's feet out to 5.33 blocks at 9.6 blocks a second with the
-// drops behind it. With chains=1 (the default, without pos=) the preview's slime and ogre spots ahead of the player are chained as the
-// ring reaches them (chains of a 0.52 and of a 0.77 block radius creature, held 2 s).
+// By default a ring from the player's feet out to 5.33 blocks at 9.6 blocks a second with the drops behind it. With chains=1 (the
+// default, without pos=) two spots ahead of the player are chained as the ring reaches them, as stand-ins for a slime and an ogre
+// (creatures of 0.52 and 0.77 blocks radius, held 2 s).
 void KYUBU_CALL cmd_pulse(const char* args, KyubuPrintFn print, void* pctx, void*) {
     EmPulseDef d = {};
     d.size = sizeof d;
@@ -2089,7 +2477,7 @@ void KYUBU_CALL cmd_pulse(const char* args, KyubuPrintFn print, void* pctx, void
     std::snprintf(line, sizeof line, "emtweaks: pulse %u from %.2f to %.2f blocks at %.1f, %.1f, %.1f", id, r1, d.radius, at[0], at[1], at[2]);
     print(pctx, line);
     if (with_chains == 0 || (with_chains < 0 && have_pos)) return;
-    // the preview's two creatures: (right, ahead, radius, height) in voxels; the ring reaches them at distance - radius
+    // the two stand-in creatures: (right, ahead, radius, height) in voxels; the ring reaches them at distance - radius
     const double v = d.voxel_size > 0.0f ? d.voxel_size : pulse::kDefaultVoxel;
     static const double kSpots[2][4] = {{-14, 26, 6, 8}, {21, 37, 9, 34}};
     const double start = d.radius_start > 0.0f ? d.radius_start : pulse::kStartVoxels * v;
@@ -2114,8 +2502,8 @@ void KYUBU_CALL cmd_pulse(const char* args, KyubuPrintFn print, void* pctx, void
 
 // emtweaks:chains [clear|end] [pos=here|x,y,z] [forward=] [up=] [radius=] [height=] [count=] [voxel=] [yaw=] [seed=] [alpha=] [add=0|1]
 //   [snap=s] [settle=s] [over=] [life=s] [fade=s]   (pos and lengths in blocks)
-// The Water Mage's chains round a spot 3 blocks ahead of the player, for a creature of the preview's ogre (radius 0.77, height 2.9),
-// held 2 s. `end` fades out the console's sets now.
+// By default chains round a spot 3 blocks ahead of the player, sized for an ogre (radius 0.77, height 2.9), held 2 s. `end` fades
+// out the console's sets now.
 void KYUBU_CALL cmd_chains(const char* args, KyubuPrintFn print, void* pctx, void*) {
     EmChainsDef d = {};
     d.size = sizeof d;
@@ -2210,11 +2598,15 @@ struct UtilitiesParticles {
         g_lift = float(m.config_float("lift_blocks", 0.03));
         g_depth_bias = float(m.config_float("depth_bias", -0.00005));
         g_pixel_default = float(m.config_float("pixel_size", 0.25));
+        g_metal_enabled = m.config_bool("metal", true);
 
-        if (!m.hook("emtweaks:cube::CubeShader::setMatrices", &set_matrices_hook, &g_set_matrices_next))
-            m.warn("cube::CubeShader::setMatrices is not available on this build: shockwaves will not be drawn");
+        if (!m.hook("cube::CubeShader::setMatrices", &set_matrices_hook, &g_set_matrices_next))
+            m.warn("cube::CubeShader::setMatrices is not available on this build: metal marks will not shimmer");
+        m.on("lifecycle.world_enter", [](KyubuEvent&) {
+            g_mod->api()->run_on_main_thread(g_mod->handle(), &register_draw_task, nullptr);
+        });
 
-        // The game's frame time advances the effects; the device is hooked as soon as the game has one.
+        // The game's frame time advances the effects; the device is taken as soon as the game has one.
         m.on("frame.begin", [](KyubuEvent& ev) {
             const auto* f = kyubu::Mod::data<KyubuFrameData>(ev);
             double dt = f ? f->dt : 0.0;
@@ -2229,6 +2621,7 @@ struct UtilitiesParticles {
                 g_ghosts.collect();
                 g_pulses.advance(dt);
                 g_chains.advance(dt);
+                g_flakes.advance(dt);
                 for (const auto& why : g_circles.take_failures()) g_mod->warn("circle: its ring was not made: %s", why.c_str());
                 for (const auto& why : g_ghosts.take_failures()) g_mod->warn("ghost refused: %s", why.c_str());
                 for (const auto& why : g_swirls.take_failures()) g_mod->warn("swirl refused: %s", why.c_str());
@@ -2236,9 +2629,8 @@ struct UtilitiesParticles {
                 for (const auto& why : g_chains.take_failures()) g_mod->warn("chains refused: %s", why.c_str());
             }
             step_demos(dt);
-            g_npairs = 0;
-            g_drawn_this_frame = false;
-            try_hook_device();
+            try_get_device();
+            metal_frame();
         });
 
         static EmShockwaveApi* s_api = &g_api;
@@ -2299,16 +2691,29 @@ struct UtilitiesParticles {
         if (m.api()->publish_interface(m.handle(), EM_PULSE_INTERFACE, EM_PULSE_VERSION, s_puapi) != KY_OK)
             m.warn("cannot publish %s", EM_PULSE_INTERFACE);
         m.api()->register_command(m.handle(), "emtweaks:pulse",
-                                  "the Water Mage's ring of cells and drops running out from the feet: [clear] [pos=here|x,y,z] [up=] [radius=] [start=] "
-                                  "[voxel=] [time=s] [lag=] [alpha=] [add=0|1] [seed=] [chains=0|1: chain the preview's slime and ogre spots]",
+                                  "a ring of cells and drops running out from the feet: [clear] [pos=here|x,y,z] [up=] [radius=] [start=] "
+                                  "[voxel=] [time=s] [lag=] [alpha=] [add=0|1] [seed=] [chains=0|1: chain two spots ahead as stand-in creatures]",
                                   cmd_pulse, nullptr);
+        static EmFlakesApi* s_flapi = &g_flakes_api;
+        if (m.api()->publish_interface(m.handle(), EM_FLAKES_INTERFACE, EM_FLAKES_VERSION, s_flapi) != KY_OK)
+            m.warn("cannot publish %s", EM_FLAKES_INTERFACE);
+        m.api()->register_command(m.handle(), "emtweaks:flakes",
+                                  "small 3D pieces flying out in given colours: [chip|burst|clear] [colors=r,g,b/r,g,b (0-255)] [pos=here|x,y,z] [forward=] [up=] "
+                                  "[extent=x,y,z] [floor=z|none] [count=] [voxel=] [cells=min,max] [speed=] [random=] [lift=] [gravity=] [drag=] [life=] [spin=] [seed=]",
+                                  cmd_flakes, nullptr);
         static EmChainsApi* s_chapi = &g_chains_api;
         if (m.api()->publish_interface(m.handle(), EM_CHAINS_INTERFACE, EM_CHAINS_VERSION, s_chapi) != KY_OK)
             m.warn("cannot publish %s", EM_CHAINS_INTERFACE);
         m.api()->register_command(m.handle(), "emtweaks:chains",
-                                  "the Water Mage's chains round a creature: [clear|end] [pos=here|x,y,z] [forward=] [up=] [radius=] [height=] [count=] "
+                                  "see-through chains round a creature: [clear|end] [pos=here|x,y,z] [forward=] [up=] [radius=] [height=] [count=] "
                                   "[voxel=] [yaw=] [seed=] [alpha=] [add=0|1] [snap=s] [settle=s] [over=] [life=s] [fade=s]",
                                   cmd_chains, nullptr);
+        static EmMetalApi* s_mtapi = &g_metal_api;
+        if (m.api()->publish_interface(m.handle(), EM_METAL_INTERFACE, EM_METAL_VERSION, s_mtapi) != KY_OK)
+            m.warn("cannot publish %s", EM_METAL_INTERFACE);
+        m.api()->register_command(m.handle(), "emtweaks:metal",
+                                  "the game's metallic shimmer on world blocks: add x y z [x y z ...] [color=r,g,b] | remove <id> | list | clear",
+                                  cmd_metal, nullptr);
     }
     kyubu::Mod& mod;
 };

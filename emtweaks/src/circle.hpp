@@ -1,7 +1,7 @@
 // The circle effect without the game: a magic circle's two voxel models built from numbers (the ring with its flames, and the
 // flat star with the inner ring), its timing (the flames rising, the star growing in, the spin, the pulse, the fades) and where the
-// two models are placed. Nothing here touches Direct3D or the game, so tests/ builds it on its own
-// (mods-gameplay/tests/emtweaks/test_circle.cpp). The models are drawn as a ghost's are: ghost.hpp builds their outer faces and
+// two models are placed. Nothing here touches Direct3D or the game, so the unit tests build it on its own (test_circle.cpp).
+// The models are drawn as a ghost's are: ghost.hpp builds their outer faces and
 // shades the ones the camera sees. Its summon, the points that come down onto it before it forms, is a swirl (swirl.hpp).
 //
 // The models are built for the radius at the spawn and the voxel size is kept, so a larger circle has more voxels, not larger ones.
@@ -32,11 +32,11 @@ constexpr float kMaxVoxel = 1.0f;            // blocks
 constexpr uint32_t kDefaultLineWidth = 3, kMaxLineWidth = 16, kMaxFlame = 32, kMaxStarPoints = 12;
 constexpr uint32_t kMaxTicks = 360000;       // 2 hours
 constexpr float kMaxPulseHz = 10.0f;
-// The summon (EmCircleDef's summon_* fields, after version 1's first release)
+// The summon (EmCircleDef's summon_* fields, optional for a caller whose `size` ends before them)
 constexpr uint32_t kSummonSize = offsetof(EmCircleDef, summon_color) + 3 * sizeof(float);
 constexpr uint32_t kDefaultSummonPoints = 2, kMaxSummonPoints = 8, kDefaultSpreadTicks = 10;
 constexpr float kDefaultSummonSpin = -300.0f, kMaxSummonSpin = 900.0f;
-// The preview's timing (compose_fire_mage_preview.py): the points grow in over 160 ms, turn 7/3 as fast at the landing as at the
+// The summon's timing: the points grow in over 160 ms, turn 7/3 as fast at the landing as at the
 // top and ten times as fast on the ground, and shrink away from 100 ms before the circle has formed to 160 ms after.
 constexpr uint32_t kSummonGrowTicks = 8, kSummonShrinkBefore = 5, kSummonShrinkAfter = 8;
 constexpr double kSummonLandSpin = 7.0 / 3.0, kSummonGroundSpin = 10.0;
@@ -57,7 +57,7 @@ struct Params {
     float spin = 0.0f, pulse = 0.0f, pulse_hz = 0.0f;
     uint32_t fade_in_ticks = 0, life_ticks = 0, fade_out_ticks = 0;
     uint32_t summon_ticks = 0;        // 0: no summon. Else the circle's own times count from the landing
-    bool summon_vanish = false;       // the points shrink away over the last kSummonVanishTicks of the descent and end at the landing
+    bool summon_vanish = false;       // the points end at the landing and their tails are eaten over kSummonTrailTicks
     swirl::Params summon;             // the summon's points (keys from the spawn), when summon_ticks is above 0
 };
 
@@ -135,7 +135,7 @@ inline double local_age(const Params& p, double age) { return age - double(p.sum
 // The summon's last part: the points spin on the ground over the rise.
 inline uint32_t spread_ticks(const Params& p) { return p.rise_ticks ? p.rise_ticks : kDefaultSpreadTicks; }
 
-// The summon's points as a swirl of the preview's sparks, its keys from the spawn: they grow in summon_height above the centre on the
+// The summon's points as a swirl of sparks, its keys from the spawn: they grow in summon_height above the centre on the
 // circle's ring (or summon_radius) and come down onto it, turning 7/3 as fast at the landing; on the ground they turn ten times as
 // fast while the flames rise, and shrink away as the circle forms. Their ramp: a near-white core, then the flames' colour down to
 // the ring's and darker, so a circle of another colour is summoned in its own.

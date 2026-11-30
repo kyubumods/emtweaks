@@ -1,5 +1,5 @@
 // The beam effect without the game: validating a definition, fading it, moving it, and building its cells. Nothing here touches
-// Direct3D or the game, so tests/ builds it on its own (mods-gameplay/tests/emtweaks/test_beam.cpp).
+// Direct3D or the game, so the unit tests build it on its own (test_beam.cpp).
 //
 // A beam is a band along its line, from the start to `length` along `dir`, half as wide as the radius there. The band is turned
 // about its line to face the camera, so it reads as a ray from every side but straight along it. Its cells are squares on a grid

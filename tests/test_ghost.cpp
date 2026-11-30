@@ -1,6 +1,5 @@
-// Test of emtweaks' ghost (src/ghost.hpp; change add-skills-unleashed, task 8.15): reading a .cub, building only its outer faces,
-// turning it, and the faces the camera sees with their shade. No game needed. The doctest main is in test_shockwave.cpp; build the
-// files into one executable (RECIPES.md).
+// Test of emtweaks' ghost (src/ghost.hpp): reading a .cub, building only its outer faces, turning it, and the faces the camera
+// sees with their shade. No game needed. The doctest main is in test_shockwave.cpp; the test files build into one executable.
 #include "doctest.h"
 #include <thread>
 #include <memory>
@@ -278,7 +277,7 @@ TEST_CASE("ghost: set keeps what is NULL, the manager's limits") {
     CHECK(g.ghosts()[0].p.alpha == 1.0f);
     CHECK(!g.set(id + 1, to, rot, 1.0f));
     for (uint32_t i = 1; i < kMaxGhosts; ++i) CHECK(g.spawn(p, Mesh(mesh)) != 0);
-    CHECK(g.spawn(p, Mesh(mesh)) == 0);   // 16 alive
+    CHECK(g.spawn(p, Mesh(mesh)) == 0);   // all alive
     CHECK(g.cancel(id));
     CHECK(!g.cancel(id));
     CHECK(g.size() == kMaxGhosts - 1);

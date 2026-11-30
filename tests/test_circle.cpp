@@ -1,6 +1,6 @@
-// Test of emtweaks' circle (src/circle.hpp; change add-skills-unleashed, the Fire Mage's circle, 2026-10-18): the two models built
-// from numbers (a larger radius gives more voxels of the same size), the timing, the placement and the manager. No game needed. The
-// doctest main is in test_shockwave.cpp; build the files into one executable (RECIPES.md).
+// Test of emtweaks' circle (src/circle.hpp): the two models built from numbers (a larger radius gives more voxels of the same
+// size), the timing, the placement and the manager. No game needed. The doctest main is in test_shockwave.cpp; the test files
+// build into one executable.
 #include "doctest.h"
 
 #include <cmath>
@@ -242,7 +242,7 @@ TEST_CASE("circle: the meshes are built; a fire circle of 4 blocks is far below 
     }
 }
 
-TEST_CASE("circle: the Fire Mage's circle, 5 blocks and doubled to 10, of voxels of 0.1 block, is built under the face limit") {
+TEST_CASE("circle: a circle of 5 blocks and one of 10, of voxels of 0.1 block, are built under the face limit") {
     for (float radius : {5.0f, 10.0f}) {
         EmCircleDef d = def();
         d.radius = radius;
@@ -471,12 +471,12 @@ TEST_CASE("circle: the summon comes down on the ring, spins on the ground, shrin
     const swirl::Params& s = p.summon;
     CHECK(s.style == EM_SWIRL_SPARKS);
     CHECK(s.points == kDefaultSummonPoints);
-    CHECK(s.radius == p.radius);   // on the circle's own ring, as in the preview
+    CHECK(s.radius == p.radius);   // on the circle's own ring
     CHECK(s.voxel == p.voxel);
     REQUIRE(s.keys.size() == 3);
     CHECK(swirl::height_at(s, 0) == doctest::Approx(2.0 * p.radius));
     CHECK(swirl::height_at(s, 75) == doctest::Approx(0.0).epsilon(1e-9));   // landed
-    // the preview's turn: 300 degrees a second at the top, 700 at the landing, 3000 on the ground
+    // the turn: 300 degrees a second at the top, 700 at the landing, 3000 on the ground
     CHECK(s.keys[0].spin == doctest::Approx(kDefaultSummonSpin));
     CHECK(s.keys[1].spin == doctest::Approx(-700.0));
     CHECK(s.keys[2].spin == doctest::Approx(-3000.0));

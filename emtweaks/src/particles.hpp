@@ -1,5 +1,5 @@
 // The game's own particles without the game: checking a definition, the table of presets, reading a console line, and the
-// summary of what the game itself pushes. Nothing here touches the game, so tests/ builds it on its own (mods-gameplay/tests/emtweaks).
+// summary of what the game itself pushes. Nothing here touches the game, so the unit tests build it on its own (test_particles.cpp).
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -106,8 +106,9 @@ inline bool valid_name(const std::string& n) {
 constexpr uint32_t kMinRingPoints = 3, kMaxRingPoints = 64;
 constexpr float kMaxRingRadius = 64.0f, kMinRingTime = 0.05f, kMaxRingTime = 30.0f;
 
-// The effects of a ring: `base` gives the type, colour, scale, count, spreading and a constant acceleration. `center` is in
-// blocks. Each point sits on the circle and accelerates towards the centre (time > 0) or away (time < 0) with 2 r / t^2.
+// The effects of a ring: `base` gives the type, colour, scale, count, spreading and a common `accel`. `center` is in blocks.
+// Each point sits on the circle and adds to `accel` a vector of 2 r / t^2 towards the centre (time > 0) or away (time < 0). The
+// game takes `accel` as the particles' starting velocity.
 inline bool make_ring(const EmParticleDef& base, const double center[3], const float facing[3], float radius, uint32_t points, float time,
                       std::vector<EmParticleDef>* out, std::string* why) {
     if (!finite(radius) || radius < 0.1f || radius > kMaxRingRadius) {
@@ -140,7 +141,7 @@ inline bool make_ring(const EmParticleDef& base, const double center[3], const f
     const double ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
     for (double& c : u) c /= ul;
     const double v[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]};
-    const double accel = 2.0 * double(radius) / (double(time) * double(time));   // blocks per second squared
+    const double accel = 2.0 * double(radius) / (double(time) * double(time));   // 2 r / t^2
     const double sign = time > 0 ? -1.0 : 1.0;                                    // inward is against the radial direction
     std::vector<EmParticleDef> v_out;
     v_out.reserve(points);

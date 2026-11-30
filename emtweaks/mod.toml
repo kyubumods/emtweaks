@@ -1,8 +1,8 @@
 id = "emtweaks"
 name = "EMTweaks"
-version = "0.1.2"
+version = "0.1.5"
 authors = ["Penchev"]
-kyubu = "^1.1"
+kyubu = "^1.6"
 sides = ["client"]
 description = "Adds effects other mods depend on."
 

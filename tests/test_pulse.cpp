@@ -1,7 +1,6 @@
-// Test of emtweaks' pulse (src/pulse.hpp; change add-skills-unleashed, the Water Mage's Chain of the Deep, 2026-10-18): a definition
-// checked, the steps of the radius as the Animator preview had them (20 steps from 2.5 to 62 voxels, the fade per step), a step's
-// model (the band of cells, the crest of drops), the radius in time and the step drawn, and the manager. No game needed. The
-// doctest main is in test_shockwave.cpp; build the files into one executable (RECIPES.md).
+// Test of emtweaks' pulse (src/pulse.hpp): a definition checked, the steps of the radius (20 steps from 2.5 to 62 voxels, the
+// fade per step), a step's model (the band of cells, the crest of drops), the radius in time and the step drawn, and the manager.
+// No game needed. The doctest main is in test_shockwave.cpp; the test files build into one executable.
 #include "doctest.h"
 #include <vector>
 #include <thread>
@@ -19,7 +18,7 @@ namespace {
 EmPulseDef def() {
     EmPulseDef d = {};
     d.size = sizeof d;
-    d.radius = 62 * kDefaultVoxel;   // the preview's
+    d.radius = 62 * kDefaultVoxel;   // 62 voxels
     return d;
 }
 
@@ -39,7 +38,7 @@ bool refused(const EmPulseDef& d, const char* part) {
 
 }  // namespace
 
-TEST_CASE("pulse: a definition is checked; zeros mean the preview's") {
+TEST_CASE("pulse: a definition is checked; zeros mean the defaults") {
     const Params p = params(def());
     CHECK(p.r0 == doctest::Approx(2.5));
     CHECK(p.r1 == doctest::Approx(62.0).epsilon(1e-5));
@@ -47,7 +46,7 @@ TEST_CASE("pulse: a definition is checked; zeros mean the preview's") {
     CHECK(p.alpha == 1.0f);
     CHECK(p.ramp[kCyan][2] == doctest::Approx(248 / 255.0));
     CHECK(p.axis[2] == 1.0);
-    // the preview's 0.112 voxels a ms: 59.5 voxels in about 531 ms, 27 ticks
+    // 0.112 voxels a ms: 59.5 voxels in about 531 ms, 27 ticks
     CHECK(p.travel == 27);
 
     EmPulseDef d = def();

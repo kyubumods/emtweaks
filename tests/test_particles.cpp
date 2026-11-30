@@ -1,5 +1,5 @@
 // Test of emtweaks' vanilla particle side (src/particles.hpp): checking a definition, the preset table, reading a console line and
-// the trace's grouping. No game needed. The doctest main is in test_shockwave.cpp; build both files into one executable.
+// the trace's grouping. No game needed. The doctest main is in test_shockwave.cpp; the test files build into one executable.
 #include "doctest.h"
 
 #include <cmath>
@@ -164,7 +164,7 @@ TEST_CASE("a ring of particles: points on the circle, each accelerating towards 
         const double x = double(d.pos[0]) / kUnitsPerBlock - c[0], y = double(d.pos[1]) / kUnitsPerBlock - c[1], z = double(d.pos[2]) / kUnitsPerBlock - c[2];
         CHECK(std::sqrt(x * x + y * y) == doctest::Approx(3.0).epsilon(1e-4));   // on the circle, in the flat plane
         CHECK(z == doctest::Approx(0.0).epsilon(1e-4));
-        // 2 r / t^2 = 1.5 blocks per second squared, pointing at the centre (opposite the offset)
+        // 2 r / t^2 = 1.5, pointing at the centre (opposite the offset)
         const double ax = d.accel[0], ay = d.accel[1];
         CHECK(std::sqrt(ax * ax + ay * ay) == doctest::Approx(1.5).epsilon(1e-4));
         CHECK(ax * x + ay * y < 0.0);
@@ -183,7 +183,7 @@ TEST_CASE("a ring that leaves, a standing ring, and the base acceleration is kep
         const double x = double(d.pos[0]) / kUnitsPerBlock, y = double(d.pos[1]) / kUnitsPerBlock, z = double(d.pos[2]) / kUnitsPerBlock;
         CHECK(y == doctest::Approx(0.0).epsilon(1e-4));
         CHECK(std::sqrt(x * x + z * z) == doctest::Approx(2.0).epsilon(1e-4));
-        // outward: along the offset; 2 * 2 / 1 = 4 blocks per second squared, plus the base 10 on z
+        // outward: along the offset; 2 * 2 / 1 = 4, plus the base 10 on z
         CHECK(d.accel[0] * x + (d.accel[2] - 10.0) * z > 0.0);
         CHECK(std::sqrt(double(d.accel[0]) * d.accel[0] + (d.accel[2] - 10.0) * (d.accel[2] - 10.0)) == doctest::Approx(4.0).epsilon(1e-4));
     }

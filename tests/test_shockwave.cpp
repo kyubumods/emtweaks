@@ -1,5 +1,5 @@
-// Test of emtweaks' shockwave (change add-particle-effects, task 4.1). No game needed: src/shockwave.hpp has no game or
-// Direct3D access. Each TEST_CASE names the spec scenario it checks.
+// Test of emtweaks' shockwave. No game needed: src/shockwave.hpp has no game or Direct3D access. The doctest main is here; the
+// test files build into one executable.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
@@ -44,8 +44,7 @@ float distance_from_axis(const Vertex& v, const float n[3]) {
 
 }  // namespace
 
-TEST_CASE("shockwave-effect: the parameters are read and checked") {
-    // covers: shockwave-effect/The parameters
+TEST_CASE("shockwave: the parameters are read and checked") {
     EmShockwaveDef d = def();
     d.pos[0] = 65536 * 10;
     d.pos[1] = -65536 * 3;
@@ -98,8 +97,7 @@ TEST_CASE("shockwave-effect: the parameters are read and checked") {
     CHECK_FALSE(make_params(&d, &out, &why));
 }
 
-TEST_CASE("shockwave-effect: expansion") {
-    // covers: shockwave-effect/Expansion
+TEST_CASE("shockwave: expansion") {
     const Params p = params(def());
     CHECK(inner_at(p, 0) == doctest::Approx(1.0f));
     CHECK(outer_at(p, 0) == doctest::Approx(1.5f));
@@ -117,8 +115,7 @@ TEST_CASE("shockwave-effect: expansion") {
     CHECK_FALSE(alive_at(s, 4));
 }
 
-TEST_CASE("shockwave-effect: fade") {
-    // covers: shockwave-effect/Fade
+TEST_CASE("shockwave: fade") {
     EmShockwaveDef d = def();
     d.fade_on_tick = 10;
     d.fade_speed = 0.1f;
@@ -135,8 +132,7 @@ TEST_CASE("shockwave-effect: fade") {
     CHECK(alpha_at(params(d), 30) == doctest::Approx(0.8f));
 }
 
-TEST_CASE("shockwave-effect: life") {
-    // covers: shockwave-effect/Life
+TEST_CASE("shockwave: life") {
     EmShockwaveDef d = def();
     d.life_ticks = 30;
     Manager m;
@@ -148,8 +144,7 @@ TEST_CASE("shockwave-effect: life") {
     CHECK(m.empty());
 }
 
-TEST_CASE("shockwave-effect: the ring's triangles lie in the plane of the facing") {
-    // covers: shockwave-effect/A shockwave is a flat ring drawn in the 3D world (the geometry half)
+TEST_CASE("shockwave: the ring's triangles lie in the plane of the facing") {
     const float facings[][3] = {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}, {0.5f, 0.5f, 0.7f}, {0, 0, -1}, {-0.3f, 0.9f, 0.1f}};
     for (const auto& f : facings) {
         EmShockwaveDef d = def();
@@ -175,8 +170,7 @@ TEST_CASE("shockwave-effect: the ring's triangles lie in the plane of the facing
     }
 }
 
-TEST_CASE("shockwave-effect: the ring's colour and invisible rings") {
-    // covers: shockwave-effect/The parameters (the colour), shockwave-effect/Fade (nothing is drawn when it is gone)
+TEST_CASE("shockwave: the ring's colour and invisible rings") {
     EmShockwaveDef d = def();
     const Params p = params(d);
     std::vector<Vertex> v(kRingVertices);
@@ -187,8 +181,7 @@ TEST_CASE("shockwave-effect: the ring's colour and invisible rings") {
     CHECK_FALSE(build_ring(params(d), 1.0, v.data()));
 }
 
-TEST_CASE("shockwave-effect: the interface's limits") {
-    // covers: shockwave-effect/Too many, shockwave-effect/Spawn and cancel
+TEST_CASE("shockwave: the interface's limits") {
     Manager m;
     const Params p = params(def());
     for (uint32_t i = 0; i < kMaxEffects; ++i) REQUIRE(m.spawn(p) != 0);

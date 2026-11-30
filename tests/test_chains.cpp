@@ -1,7 +1,6 @@
-// Test of emtweaks' chains (src/chains.hpp; change add-skills-unleashed, the Water Mage's Chain of the Deep, 2026-10-18): a
-// definition checked, the shape from the creature's size as the Animator preview had it (4 chains round a slime, 6 round an ogre),
-// the links from the ground up to the creature, the fade's thinning and drops, the rise and the levels in time, and the manager. No
-// game needed. The doctest main is in test_shockwave.cpp; build the files into one executable (RECIPES.md).
+// Test of emtweaks' chains (src/chains.hpp): a definition checked, the shape from the creature's size (4 chains round a slime, 6
+// round an ogre), the links from the ground up to the creature, the fade's thinning and drops, the rise and the levels in time,
+// and the manager. No game needed. The doctest main is in test_shockwave.cpp; the test files build into one executable.
 #include "doctest.h"
 #include <thread>
 #include <memory>
@@ -39,7 +38,7 @@ bool refused(const EmChainsDef& d, const char* part) {
 
 }  // namespace
 
-TEST_CASE("chains: a definition is checked; zeros mean the preview's") {
+TEST_CASE("chains: a definition is checked; zeros mean the defaults") {
     EmChainsDef d = {};
     d.size = sizeof d;
     Params p = params(d);
@@ -75,7 +74,7 @@ TEST_CASE("chains: a definition is checked; zeros mean the preview's") {
     CHECK(why.find("1024") != std::string::npos);
 }
 
-TEST_CASE("chains: the shape follows the creature's size (the preview's slime and ogre)") {
+TEST_CASE("chains: the shape follows the creature's size (a slime and an ogre)") {
     const Shape slime = shape_of(6, 8, 0), ogre = shape_of(9, 34, 0);
     CHECK(slime.count == 4);
     CHECK(ogre.count == 6);

@@ -1,5 +1,5 @@
 // The ghost effect without the game: reading a .cub model, building its outer faces, turning it and choosing the faces the
-// camera sees. Nothing here touches Direct3D or the game, so tests/ builds it on its own (mods-gameplay/tests/emtweaks/test_ghost.cpp).
+// camera sees. Nothing here touches Direct3D or the game, so the unit tests build it on its own (test_ghost.cpp).
 //
 // The .cub layout is docs/assets.md's: three little-endian uint32 sizes (x, y, z), then one RGB triple per voxel, x fastest, then
 // y, then z; (0, 0, 0) is an empty voxel. A model is centred on its box: one of (sx, sy, sz) voxels spans -s/2 to +s/2 on each axis.
@@ -21,7 +21,7 @@
 namespace ghost {
 
 constexpr double kUnitsPerBlock = 65536.0;  // the game's world units
-constexpr uint32_t kMaxGhosts = 16;
+constexpr uint32_t kMaxGhosts = 64;
 constexpr int kMaxCubSize = 256;             // per axis, the format's own bound
 constexpr size_t kMaxFaces = 65536;          // outer faces of one model
 constexpr float kMaxVoxel = 4.0f;            // blocks
@@ -59,6 +59,7 @@ struct Params {
     float voxel_size = 0.1f;        // blocks
     float color[4] = {1, 1, 1, 1};
     float alpha = 1;
+    bool solid = false;             // EM_GHOST_SOLID: it also writes the depth
 };
 
 // The slow part of a spawn, the outer faces of a big model, made away from the game's thread (every effect
@@ -126,8 +127,8 @@ inline bool build_mesh(const Model& m, Mesh* out, std::string* why, bool open = 
     const auto at = [&](int x, int y, int z) { return size_t(x) + size_t(px) * (size_t(y) + size_t(py) * size_t(z)); };
     // The fill's map of the padded box: 2 a solid voxel, 1 an empty one the outside reaches, 0 an empty one it does not (a closed
     // hollow). The padding is outside; the fill starts from every empty voxel of the box's own faces and only ever visits the box's
-    // voxels, so its steps need no bounds checks, and the whole is one pass over small integers (the old fill decoded each index
-    // with divisions and called solid() for every neighbour: 5 to 20 times slower, with the same result).
+    // voxels, so its steps need no bounds checks, and the whole is one pass over small integers (decoding each index with divisions
+    // and calling solid() for every neighbour is 5 to 20 times slower).
     std::vector<uint8_t> grid;
     if (!open) {
         grid.assign(size_t(px) * py * pz, 0);
@@ -318,9 +319,8 @@ inline size_t build_visible(const Mesh& mesh, const double m[3][3], const double
     return added;
 }
 
-// Fills `p` and `mesh` from a definition: the fields checked, the model's bytes read and its outer faces built. False, with the
-// reason, when it is refused.
-// Checks the definition and reads the model, without making its faces (make_ghost does, and Build does on a worker).
+// Checks a definition and reads its model, without making the faces (make_ghost does, and Build does on a worker). False, with
+// the reason, when it is refused.
 inline bool make_ghost_model(const EmGhostDef* d, Params* p, Model* model, std::string* why) {
     constexpr uint32_t kMinSize = offsetof(EmGhostDef, alpha) + sizeof(float);   // the whole of version 1
     if (!d) {
@@ -355,6 +355,7 @@ inline bool make_ghost_model(const EmGhostDef* d, Params* p, Model* model, std::
     const bool no_color = d->color[0] == 0.0f && d->color[1] == 0.0f && d->color[2] == 0.0f && d->color[3] == 0.0f;
     for (int i = 0; i < 4; ++i) q.color[i] = no_color ? 1.0f : clamp01(d->color[i]);
     q.alpha = clamp01(d->alpha);
+    q.solid = (d->flags & EM_GHOST_SOLID) != 0;
     Model parsed;
     if (!parse_cub(reinterpret_cast<const uint8_t*>(d->cub), d->cub_size, &parsed, why)) return false;
     *p = q;

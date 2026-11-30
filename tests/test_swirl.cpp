@@ -1,7 +1,6 @@
-// Test of emtweaks' swirl (src/swirl.hpp; change add-skills-unleashed, the Fire Mage's embers and summon, 2026-10-18): a definition
-// checked, the two models built as the Animator preview built its stand-ins (make_fx_models.py), the way (the height and the exact
-// turn of a spin that changes), the growing and the placement, and the manager. No game needed. The doctest main is in
-// test_shockwave.cpp; build the files into one executable (RECIPES.md).
+// Test of emtweaks' swirl (src/swirl.hpp): a definition checked, the two models (embers and sparks), the way (the height and the
+// exact turn of a spin that changes), the growing and the placement, and the manager. No game needed. The doctest main is in
+// test_shockwave.cpp; the test files build into one executable.
 #include "doctest.h"
 #include <thread>
 #include <memory>
@@ -22,7 +21,7 @@ EmSwirlDef def(uint32_t style = EM_SWIRL_EMBERS) {
     EmSwirlDef d = {};
     d.size = sizeof d;
     d.style = style;
-    d.radius = style == EM_SWIRL_SPARKS ? 16 * kDefaultVoxel : 8 * kDefaultVoxel;   // the preview's rings
+    d.radius = style == EM_SWIRL_SPARKS ? 16 * kDefaultVoxel : 8 * kDefaultVoxel;   // 16 and 8 voxels
     d.spin = -300.0f;
     return d;
 }
@@ -93,17 +92,16 @@ TEST_CASE("swirl: a definition is checked; zeros mean their defaults") {
     CHECK(e.voxel == kDefaultVoxel);
     CHECK(e.tail_degrees == kDefaultEmberTail);
     CHECK(s.tail_degrees == kDefaultSparkTail);
-    CHECK(e.ramp[0][1] == kFireRamp[0][1]);   // no colours: the preview's fire
+    CHECK(e.ramp[0][1] == kFireRamp[0][1]);   // no colours: the default fire
     CHECK(e.alpha == 1.0f);
     CHECK(e.scale == 1.0f);
     CHECK(e.axis[2] == 1.0);                  // all zero is up
     CHECK(e.keys.size() == 1);                // no travel: the start holds
 }
 
-TEST_CASE("swirl: the embers are the preview's: cubes of 2 by turns yellow, orange, amber, red on a wave, three sparks behind") {
+TEST_CASE("swirl: the embers are cubes of 2 by turns yellow, orange, amber, red on a wave, three sparks behind") {
     const ghost::Model m = model(def());
-    // fm-embers.cub was 19 x 19 x 7 for a ring of 8 voxels; here the box has the margin of the sparks' (two more each way), the
-    // ring in its middle all the same
+    // a ring of 8 voxels: the box has the margin of the sparks' and the ring in its middle
     CHECK(m.size[0] == 23);
     CHECK(m.size[1] == 23);
     CHECK(m.size[2] == 7);
@@ -133,17 +131,17 @@ TEST_CASE("swirl: the embers are the preview's: cubes of 2 by turns yellow, oran
     CHECK_FALSE(n.solid(c + int(std::lround(8 * std::cos(-a))), c + int(std::lround(8 * std::sin(-a))), 4));
 }
 
-TEST_CASE("swirl: the sparks are the preview's: a white core in yellow and amber, a trail that thins, cools and breaks up") {
+TEST_CASE("swirl: the sparks are a white core in yellow and amber, a trail that thins, cools and breaks up") {
     const ghost::Model m = model(def(EM_SWIRL_SPARKS));
-    CHECK(m.size[0] == 2 * (16 + 3) + 1);   // fm-points.cub: 39 x 39 x 3
+    CHECK(m.size[0] == 2 * (16 + 3) + 1);   // 39 x 39 x 3
     CHECK(m.size[2] == 3);
     const int c = 19;
     CHECK(at(m, c + 16, c, 1) == ramp(0));       // the core
     CHECK(at(m, c + 15, c, 1) == ramp(1));       // a face
     CHECK(at(m, c + 15, c + 1, 0) == ramp(2));   // a corner
     CHECK(at(m, c - 16, c, 1) == ramp(0));       // the second point, opposite
-    // the trail: one voxel a step over 75 degrees (21 steps at a radius of 16), yellow, then cooler, dark at its end; the preview
-    // trail broke up on the same steps (its hash, seed 0)
+    // the trail: one voxel a step over 75 degrees (21 steps at a radius of 16), yellow, then cooler, dark at its end, broken up on
+    // fixed steps for seed 0
     std::map<int, Rgb> trail;
     int kept = 0;
     for (int k = 1; k <= 21; ++k) {
@@ -209,7 +207,7 @@ TEST_CASE("swirl: placed on its axis and turned; a growing one takes its fades i
     CHECK(pl.m[0][0] == doctest::Approx(0.0).epsilon(1e-9));   // the model's x turned to north
     CHECK(pl.m[1][0] == doctest::Approx(1.0));
     CHECK(pl.voxel == doctest::Approx(kDefaultVoxel));
-    // upside down: the model's z goes down and its y south, as the preview's inner ring (rot_x 180)
+    // upside down: the model's z goes down and its y south
     d.axis[2] = -1.0f;
     place(params(d), 0, base, &pl);
     CHECK(pl.m[2][2] == doctest::Approx(-1.0));

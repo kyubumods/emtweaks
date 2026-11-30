@@ -1,14 +1,13 @@
 // The swirl effect without the game: a ring of fiery points, each with a tail of sparks, built as one voxel model at the spawn and
-// turned round its axis, so it looks as the Fire Mage's Animator preview drew it (its stand-in models, ported from the preview's
-// generator). Two looks:
+// turned round its axis. Two looks:
 //   embers   points of 2 x 2 x 2 voxels in alternating colours, riding a wave two voxels up and down, each with three sparks behind it
 //            (the embers round a caster's raised hands)
 //   sparks   points of 3 x 3 x 3 voxels, white at the core, each with an unbroken trail of sparks over tail_degrees behind it that
 //            thins, cools and breaks up (the points that come down onto a magic circle)
 // The model is built for the radius asked with the voxel size kept, so a larger ring has more voxels, not larger ones. Its way is a
 // path of keys (the height along the axis and the spin); it can grow in and shrink out. With a tilt each tail rises along the axis
-// as it goes back from its point, so the points lean down as they turn (a helix: points diving onto the ground). Nothing here touches Direct3D or the game,
-// so tests/ builds it on its own (mods-gameplay/tests/emtweaks/test_swirl.cpp); it is drawn as a ghost is (ghost.hpp).
+// as it goes back from its point, so the points lean down as they turn (a helix: points diving onto the ground). Nothing here
+// touches Direct3D or the game, so the unit tests build it on its own (test_swirl.cpp); it is drawn as a ghost is (ghost.hpp).
 //
 // Model frame: x and y in the ring's plane, z along the axis; the middle of the box is the ring's centre.
 #pragma once
@@ -33,13 +32,13 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr uint32_t kMaxSwirls = 32;
 constexpr uint32_t kMaxPoints = 16, kDefaultEmbers = 8, kDefaultSparks = 2;
 constexpr int kMaxAcross = 256;              // voxels: the model format's own bound
-constexpr float kDefaultVoxel = 0.086f;      // blocks: the player model's voxel, the preview's
+constexpr float kDefaultVoxel = 0.086f;      // blocks: the player model's voxel
 constexpr float kMaxVoxel = 1.0f, kMaxRadius = 64.0f, kMaxHeight = 256.0f, kMaxSpin = 3600.0f, kMaxScale = 8.0f;
 constexpr float kDefaultEmberTail = 33.0f, kDefaultSparkTail = 75.0f, kMaxTail = 180.0f, kMaxTilt = 80.0f;
 constexpr uint32_t kMaxTicks = 360000;       // 2 hours
 constexpr int kEmberWave = 2;                // voxels: how far an ember rides up and down round the ring
 
-// The preview's fire, hot to cold: the core, yellow, amber, orange, red, dark red.
+// The default fire, hot to cold: the core, yellow, amber, orange, red, dark red.
 constexpr float kFireRamp[6][3] = {{1.0f, 0.973f, 0.824f}, {1.0f, 0.886f, 0.361f}, {1.0f, 0.659f, 0.157f},
                                    {0.961f, 0.439f, 0.086f}, {0.804f, 0.125f, 0.071f}, {0.471f, 0.055f, 0.031f}};
 
@@ -100,8 +99,7 @@ inline float clamp01(float v) { return std::min(std::max(v, 0.0f), 1.0f); }
 inline double clampd(double v, double lo, double hi) { return std::min(std::max(v, lo), hi); }
 inline double seconds(double ticks) { return ticks * kTickMs / 1000.0; }
 
-// A fixed pseudo-random number 0..1, the same for the same seed on every client. In 64 bits it is the preview's own: Python's
-// integers do not wrap, but only the low 32 bits of the product reach the 16 kept, so seed 0 breaks the trails as the preview did.
+// A fixed pseudo-random number 0..1, the same for the same seed on every client.
 inline double hash01(uint32_t x, uint32_t y, uint32_t seed) {
     uint64_t n = (uint64_t(x) * 73856093u) ^ (uint64_t(y) * 19349663u) ^ (uint64_t(seed) * 83492791u);
     n = (n ^ (n >> 13)) * 1274126177u;
@@ -221,7 +219,7 @@ inline bool make_params(const EmSwirlDef* d, Params* p, std::string* why) {
         for (int c = 0; c < 3; ++c) q.ramp[i][c] = any ? clamp01(d->ramp[i][c]) : kFireRamp[i][c];
     q.tail_degrees = d->tail_degrees > 0.0f ? d->tail_degrees : sparks ? kDefaultSparkTail : kDefaultEmberTail;
     q.seed = d->seed;
-    if (d->size >= offsetof(EmSwirlDef, tilt_degrees) + sizeof(float)) {   // added after version 1's first release
+    if (d->size >= offsetof(EmSwirlDef, tilt_degrees) + sizeof(float)) {   // optional: a shorter `size` gets none
         if (!finite(d->tilt_degrees) || std::fabs(d->tilt_degrees) > kMaxTilt) {
             *why = "tilt_degrees is not -80 to 80";
             return false;
@@ -284,7 +282,7 @@ inline int erode_level(const Params& p, double age) {
     return 1 + std::min(n - 1, int(std::floor((age - double(p.erode_from)) / double(p.erode_ticks) * double(n))));
 }
 
-// Builds the ring's model (the preview's stand-ins, make_fx_models.py, for any radius and number of points), eroded to `erode`.
+// Builds the ring's model for any radius and number of points, eroded to `erode`.
 inline void build_model(const Params& p, ghost::Model* out, int erode = 0) {
     const double rv = double(p.radius) / double(p.voxel), sign = tail_sign(p);
     const int n = across_of(rv), c = n / 2, lift = tilt_layers(rv, p.tail_degrees, p.tilt);
@@ -348,7 +346,7 @@ inline bool make_mesh(const Params& p, ghost::Mesh* out, int* layers, std::strin
     ghost::Model m;
     build_model(p, &m, erode);
     *layers = m.size[2];
-    return ghost::build_mesh(m, out, why, true);   // no hollows: the fill is skipped (it was most of the time of a big circle's spawn)
+    return ghost::build_mesh(m, out, why, true);   // no hollows: the fill is skipped (it would be most of the time of a big circle's spawn)
 }
 
 inline void Build::run() {
