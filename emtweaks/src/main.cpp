@@ -363,10 +363,32 @@ void draw_effects(IDirect3DDevice9* dev, const KyubuDrawFrame& frame) {
     // Ghosts: the outer faces of each model that are turned towards the camera, placed and turned by the world matrix.
     const double eye_d[3] = {eye[0], eye[1], eye[2]};
     static std::vector<ghost::Vertex> faces;
+    // An opaque ghost, or a solid one, writes the depth: its parts, and the other opaque ghosts it is built with, hide one another
+    // by where they are, not by the order they are drawn in. Those come first, then the see-through ones, the farthest first.
+    struct Drawn {
+        const ghost::Ghost* g;
+        double c[3];
+        bool opaque;
+        double distance;   // squared, to the camera
+    };
+    static std::vector<Drawn> order;
+    order.clear();
     for (const auto& g : g_ghosts.ghosts()) {
         if (g.build) continue;   // its faces are still being made
-        const double c[3] = {double(g.p.units[0] + org[0]) / ghost::kUnitsPerBlock, double(g.p.units[1] + org[1]) / ghost::kUnitsPerBlock,
-                             double(g.p.units[2]) / ghost::kUnitsPerBlock};
+        Drawn d{&g,
+                {double(g.p.units[0] + org[0]) / ghost::kUnitsPerBlock, double(g.p.units[1] + org[1]) / ghost::kUnitsPerBlock,
+                 double(g.p.units[2]) / ghost::kUnitsPerBlock},
+                ghost::writes_depth(g.p),
+                0};
+        for (int k = 0; k < 3; ++k) d.distance += (d.c[k] - eye_d[k]) * (d.c[k] - eye_d[k]);
+        order.push_back(d);
+    }
+    std::stable_sort(order.begin(), order.end(), [](const Drawn& a, const Drawn& b) {
+        return a.opaque != b.opaque ? a.opaque : !a.opaque && a.distance > b.distance;
+    });
+    for (const auto& drawn : order) {
+        const ghost::Ghost& g = *drawn.g;
+        const double* c = drawn.c;
         double m[3][3], local[3];
         ghost::rotation(g.p.rotation, m);
         ghost::eye_in_model(m, c, g.p.voxel_size, eye_d, local);
@@ -377,7 +399,7 @@ void draw_effects(IDirect3DDevice9* dev, const KyubuDrawFrame& frame) {
         D3DMATRIX w;
         std::memcpy(&w, wm, sizeof w);
         dev->SetTransform(D3DTS_WORLD, &w);
-        dev->SetRenderState(D3DRS_ZWRITEENABLE, g.p.solid ? TRUE : FALSE);   // a solid ghost hides what is behind it, other ghosts too
+        dev->SetRenderState(D3DRS_ZWRITEENABLE, drawn.opaque ? TRUE : FALSE);
         constexpr size_t kChunk = 3 * 0x8000;   // vertices a call: far below any device's primitive limit
         for (size_t at = 0; at < faces.size(); at += kChunk)
             dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(std::min(kChunk, faces.size() - at) / 3), faces.data() + at, sizeof(ghost::Vertex));

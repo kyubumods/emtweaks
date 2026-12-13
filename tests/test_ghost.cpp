@@ -369,3 +369,44 @@ TEST_CASE("ghost: a build that fails drops its ghost at the next collect and say
     REQUIRE(failures.size() == 1);
     CHECK(failures[0].find("outer faces") != std::string::npos);
 }
+
+TEST_CASE("ghost: the faces come farthest voxel first, from any side") {
+    // three voxels in a row along x, each its own red, so a face tells which voxel it is from
+    const uint32_t size[3] = {3, 1, 1};
+    std::vector<uint8_t> bytes(12);
+    for (int i = 0; i < 3; ++i) std::memcpy(&bytes[4 * i], &size[i], 4);
+    for (int x = 0; x < 3; ++x) bytes.insert(bytes.end(), {uint8_t(50 * (x + 1)), 0, 0});
+    Model model;
+    std::string why;
+    REQUIRE(parse_cub(bytes.data(), bytes.size(), &model, &why));
+    Mesh mesh;
+    REQUIRE(build_mesh(model, &mesh, &why));
+    const float rot[3] = {0, 0, 0}, white[4] = {1, 1, 1, 1};
+    double m[3][3];
+    rotation(rot, m);
+    for (const double side : {1.0, -1.0}) {
+        const double eye[3] = {side * 20.0, 0.0, 5.0};   // off one end of the row, above it
+        std::vector<Vertex> out;
+        REQUIRE(build_visible(mesh, m, eye, white, 1.0f, out) == 4);   // three tops and the end's face
+        std::vector<double> centres;
+        for (size_t f = 0; f < out.size(); f += 6) {
+            double sum = 0;
+            for (int k = 0; k < 6; ++k) sum += out[f + k].x;
+            centres.push_back(sum / 6 * side);   // larger is nearer the camera
+        }
+        for (size_t i = 1; i < centres.size(); ++i) CHECK(centres[i] >= centres[i - 1] - 0.5);
+    }
+}
+
+TEST_CASE("ghost: solid or full opacity writes the depth") {
+    Params p;
+    CHECK(writes_depth(p));
+    p.alpha = 0.9f;
+    CHECK(!writes_depth(p));
+    p.solid = true;
+    CHECK(writes_depth(p));
+    p.solid = false;
+    p.alpha = 1.0f;
+    p.color[3] = 0.5f;
+    CHECK(!writes_depth(p));
+}

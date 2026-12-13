@@ -49,6 +49,7 @@ struct Model {
 struct Mesh {
     std::vector<Vertex> verts;    // six a face (two triangles), in voxels round the box's middle; argb is the voxel's colour, opaque
     std::vector<uint8_t> dirs;    // one a face: axis * 2, plus 1 when it looks along +axis (axis 0 is x, 1 y, 2 z)
+    float half[3] = {0, 0, 0};    // half the model's sizes: a vertex plus this is on the voxel grid
     size_t faces() const { return dirs.size(); }
 };
 
@@ -84,6 +85,9 @@ struct Ghost {
 
 inline bool finite(float v) { return std::isfinite(v); }
 inline float clamp01(float v) { return std::min(std::max(v, 0.0f), 1.0f); }
+
+// A ghost writes the depth when it is EM_GHOST_SOLID, or opaque now: its drawn alpha, a byte, is 255.
+inline bool writes_depth(const Params& p) { return p.solid || clamp01(p.color[3]) * clamp01(p.alpha) * 255.0f >= 254.5f; }
 
 // Reads a model from its bytes. False, with the reason, when the length does not match the sizes, a size is 0 or above 256, or the
 // model has no voxel.
@@ -213,6 +217,7 @@ inline bool build_mesh(const Model& m, Mesh* out, std::string* why, bool open = 
     mesh.verts.reserve(cells.size() * 4 * 6);
     mesh.dirs.reserve(cells.size() * 4);
     const float half[3] = {m.size[0] * 0.5f, m.size[1] * 0.5f, m.size[2] * 0.5f};
+    std::copy(half, half + 3, mesh.half);
     for (const Cell& cell : cells) {
         const int x = cell.x, y = cell.y, z = cell.z;
         const uint8_t* c = cell.c;
@@ -290,6 +295,9 @@ inline float shade(const double n[3]) {
 // Appends to `out` the faces of `mesh` that face the camera at `eye_local` (eye_in_model): the camera is on the outer side of the
 // face's plane. Each vertex's colour is its voxel's times `color` times the shade of the face's normal turned by `m` (the world's
 // up stays bright however the model turns), and its alpha is color[3] * alpha. Returns how many faces it added.
+// The faces are added farthest voxel first, so that drawn in this order without writing the depth a nearer part of the model lies
+// over a farther one. A voxel can be in front of another only when it is fewer grid steps from the camera's cell (the sum over the
+// three axes), so that sum, counted down, is the order; the faces of one voxel that the camera sees do not overlap.
 inline size_t build_visible(const Mesh& mesh, const double m[3][3], const double eye_local[3], const float color[4], float alpha,
                             std::vector<Vertex>& out) {
     const float a = clamp01(color[3]) * clamp01(alpha);
@@ -303,20 +311,48 @@ inline size_t build_visible(const Mesh& mesh, const double m[3][3], const double
         const float s = shade(n);
         for (int c = 0; c < 3; ++c) mul[d][c] = clamp01(color[c]) * s;
     }
-    size_t added = 0;
+    // The camera's cell. Beyond the grid (at most kMaxCubSize cells) every place farther out gives the same order.
+    int eye[3];
+    for (int c = 0; c < 3; ++c)
+        eye[c] = int(std::floor(std::min(std::max(eye_local[c] + mesh.half[c], -1.0), double(kMaxCubSize))));
+    // The faces the camera sees and each one's grid steps from that cell, then a counting sort on the steps.
+    constexpr int kSteps = 3 * (kMaxCubSize + 1) + 1;
+    static std::vector<std::pair<uint32_t, uint16_t>> seen;
+    seen.clear();
+    uint32_t slot[kSteps] = {};
     for (size_t f = 0; f < mesh.dirs.size(); ++f) {
         const int d = mesh.dirs[f], axis = d / 2;
         const Vertex* v = &mesh.verts[f * 6];
-        const float plane = axis == 0 ? v[0].x : axis == 1 ? v[0].y : v[0].z;
-        const bool sees = (d & 1) ? eye_local[axis] > plane : eye_local[axis] < plane;
+        const float lo[3] = {v[0].x, v[0].y, v[0].z};   // the quad's lowest corner
+        const bool sees = (d & 1) ? eye_local[axis] > lo[axis] : eye_local[axis] < lo[axis];
         if (!sees) continue;
+        int steps = 0;
+        for (int c = 0; c < 3; ++c) {
+            const int cell = int(lo[c] + mesh.half[c] + 0.5f) - (c == axis && (d & 1) ? 1 : 0);
+            steps += std::abs(cell - eye[c]);
+        }
+        seen.emplace_back(uint32_t(f), uint16_t(steps));
+        ++slot[steps];
+    }
+    uint32_t next = 0;
+    for (int s = kSteps - 1; s >= 0; --s) {   // the most steps first
+        const uint32_t n = slot[s];
+        slot[s] = next;
+        next += n;
+    }
+    const size_t first = out.size();
+    out.resize(first + seen.size() * 6);
+    for (const auto& face : seen) {
+        const size_t f = face.first;
+        const int d = mesh.dirs[f];
+        const Vertex* v = &mesh.verts[f * 6];
+        Vertex* to = &out[first + size_t(slot[face.second]++) * 6];
         const uint32_t src = v[0].argb;
         const auto ch = [&](int shift, int c) { return uint32_t(float((src >> shift) & 0xFF) * mul[d][c] + 0.5f); };
         const uint32_t argb = ab | std::min(255u, ch(16, 0)) << 16 | std::min(255u, ch(8, 1)) << 8 | std::min(255u, ch(0, 2));
-        for (int k = 0; k < 6; ++k) out.push_back(Vertex{v[k].x, v[k].y, v[k].z, argb});
-        ++added;
+        for (int k = 0; k < 6; ++k) to[k] = Vertex{v[k].x, v[k].y, v[k].z, argb};
     }
-    return added;
+    return seen.size();
 }
 
 // Checks a definition and reads its model, without making the faces (make_ghost does, and Build does on a worker). False, with
